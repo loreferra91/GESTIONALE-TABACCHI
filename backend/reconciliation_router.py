@@ -30,7 +30,7 @@ def create_reconciliation_router(
     router = APIRouter()
 
     @router.get("/contabilita/riconciliazione")
-    async def accounting_reconciliation(date_from: str | None = None, date_to: str | None = None):
+    async def accounting_reconciliation(date_from: str | None = None, date_to: str | None = None, dettagli_completi: bool = False):
         for value, label in ((date_from, "date_from"), (date_to, "date_to")):
             if value and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
                 raise HTTPException(422, f"{label} deve avere formato YYYY-MM-DD")
@@ -43,6 +43,7 @@ def create_reconciliation_router(
         return await reconcile(
             database,
             payment_bucket,
+            detail_limit=None if dettagli_completi else 100,
             date_from=date_from,
             date_to=date_to,
             case_states=case_states,
