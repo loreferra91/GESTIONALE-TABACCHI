@@ -19,7 +19,7 @@ from pymongo.errors import DuplicateKeyError
 BACKUP_COLLECTIONS = [
     "prodotti", "listino_adm", "vending", "storico_ordini", "parametri",
     "db_storico_vend", "db_storico_vending_ext", "vendite",
-    "vendite_bulk_imports", "versamenti", "prelievi_vending",
+    "vendite_storni", "vendite_bulk_imports", "versamenti", "prelievi_vending",
     "scontrini_vending", "cassa_vending_stato", "vending_accounting_snapshots",
     "vending_accounting_state", "vending_accounting_events", "cassa",
     "ordini_fornitore", "ordini_fornitore_righe", "auto_order_import_state", "import_history", "adm_sync",
@@ -30,7 +30,7 @@ BACKUP_COLLECTIONS = [
 BACKUP_FILE_FORMAT = "gestionale-tabacchi-backup"
 BACKUP_FILE_VERSION = 1
 OPTIONAL_BACKUP_COLLECTIONS = {
-    "vendite_bulk_imports", "scontrini_vending", "cassa_vending_stato",
+    "vendite_storni", "vendite_bulk_imports", "scontrini_vending", "cassa_vending_stato",
     "vending_accounting_snapshots", "vending_accounting_state",
     "vending_accounting_events", "anomalie_ignorate", "smart_venue",
     "smart_venue_hidden", "smart_venue_values", "smart_venue_movimenti", "ricezioni_merce",

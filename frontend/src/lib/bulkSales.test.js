@@ -42,3 +42,10 @@ test.each([['2.0', 2], ['2,0', 2], ['1.5', ''], ['1,5', ''], ['-1', ''], ['2x', 
 test('conserva le righe incomplete per bloccare import parziali', () => {
   expect(parseBulkSales('P1;Prodotto', '2026-11-19').rows[0].quantita).toBe('');
 });
+
+test('anteprima somma stesso codice e blocca stock aggregato insufficiente', () => {
+  const { bulkPreview } = require('./bulkSales');
+  const rows = [2, 3].map(quantita => ({ codice: 'P1', quantita, importo: 10, data: '2026-11-19' }));
+  const result = bulkPreview(rows, new Map([['P1', { giacenza_negozio: 4 }]]));
+  expect(result.every(r => r._stato === 'stock insufficiente' && r._after === -1 && r._duplicates === 2)).toBe(true);
+});

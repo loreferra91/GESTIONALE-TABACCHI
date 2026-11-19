@@ -565,6 +565,8 @@ async def on_start():
             db.vendite.create_index("data"),
             db.vendite.create_index("codice"),
             db.vendite.create_index("batch_id"),
+            db.vendite_storni.create_index("id", unique=True),
+            db.vendite_storni.create_index("batch_id"),
             db.vendite_bulk_imports.create_index("id", unique=True, sparse=True),
             db.vendite_bulk_imports.create_index("idempotency_key", unique=True, sparse=True),
             db.vendite.create_index([("data", 1), ("codice", 1)]),

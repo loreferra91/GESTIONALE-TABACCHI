@@ -733,24 +733,36 @@ def create_sales_router(
         )
 
     @router.post("/vendite/bulk/{batch_id}/annulla")
-    async def annulla_bulk_vendite(batch_id: str):
+    async def annulla_bulk_vendite(batch_id: str, request: Request = None):
         db = get_database()
-        claim = await db.vendite_bulk_imports.update_one(
-            {"id": batch_id, "status": "active"},
-            {"$set": {"status": "annulling"}},
-        )
-        if claim.modified_count != 1:
-            raise HTTPException(404, "Caricamento non trovato o già annullato")
-
         async def operation(session):
             kwargs = session_kwargs(session)
-            sales = await db.vendite.find(
-                {"batch_id": batch_id, "sorgente": "BULK"}, {"_id": 0}, **kwargs
-            ).to_list(None)
+            claim = await db.vendite_bulk_imports.update_one(
+                {"id": batch_id, "status": "active"},
+                {"$set": {"status": "annulling"}}, **kwargs,
+            )
+            if claim.modified_count != 1:
+                raise HTTPException(404, "Caricamento non trovato o già annullato")
             completed = []
+            archived = []
             current_stock_change = None
             try:
+                sales = await db.vendite.find(
+                    {"batch_id": batch_id, "sorgente": "BULK"}, {"_id": 0}, **kwargs
+                ).to_list(None)
+                meta = await db.vendite_bulk_imports.find_one({"id": batch_id}, **kwargs)
+                if not sales or len(sales) != meta.get("inseriti"):
+                    raise HTTPException(409, "Batch incompleto: richiesta verifica delle vendite")
                 for sale in sales:
+                    archive_id = f"bulk-undo:{batch_id}:{sale['id']}"
+                    await db.vendite_storni.insert_one({
+                        "_id": archive_id, "id": archive_id, "batch_id": batch_id,
+                        "tipo": "ANNULLAMENTO_BULK", "vendita_originale": sale.copy(),
+                        "operatore": request_operator(request),
+                        "created_at": datetime.now(timezone.utc).isoformat(),
+                        "motivo": "Annullamento esplicito del caricamento",
+                    }, **kwargs)
+                    archived.append(archive_id)
                     field = (
                         "giacenza_vending"
                         if sale.get("canale") == "VENDING"
@@ -792,6 +804,8 @@ def create_sales_router(
                 return len(completed)
             except Exception:
                 if session is None:
+                    await db.vendite_storni.delete_many({"_id": {"$in": archived}})
+                    await db.vendite_bulk_imports.update_one({"id": batch_id, "status": "annulling"}, {"$set": {"status": "active"}})
                     if current_stock_change:
                         sale, field, vend_field, quantity = current_stock_change
                         await db.prodotti.update_one(
@@ -808,12 +822,10 @@ def create_sales_router(
 
         try:
             removed = await run_transactionally(operation)
+        except HTTPException:
+            raise
         except Exception as exc:
-            await db.vendite_bulk_imports.update_one(
-                {"id": batch_id, "status": "annulling"},
-                {"$set": {"status": "active"}},
-            )
-            raise HTTPException(500, f"Impossibile annullare il caricamento: {exc}") from exc
+            raise HTTPException(500, "Impossibile annullare il caricamento; verificare lo stato prima di riprovare") from exc
         return {"ok": True, "batch_id": batch_id, "rimossi": removed}
 
     return {

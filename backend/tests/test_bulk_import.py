@@ -340,3 +340,25 @@ def test_bulk_failed_write_releases_claim_and_restores_stock(monkeypatch):
         await server.bulk_vendite(body)
         assert (await database.prodotti.find_one({'codice': 'P1'}))['giacenza_negozio'] == 8
     asyncio.run(scenario())
+
+
+def test_bulk_undo_archives_original_and_rejects_incomplete_batch(monkeypatch):
+    database = AsyncMongoMockClient()['bulk_archive_test']
+    monkeypatch.setattr(server, 'db', database)
+    async def scenario():
+        await database.prodotti.insert_one({'codice': 'P1', 'giacenza_negozio': 10, 'venduti_negozio': 0})
+        body = server.BulkVenditaIn(idempotency_key='archive-bulk-key', righe=[{'codice': 'P1', 'quantita': 2}])
+        result = await server.bulk_vendite(body)
+        original = await database.vendite.find_one({}, {'_id': 0})
+        await database.vendite_bulk_imports.update_one({'id': result['batch_id']}, {'$set': {'inseriti': 2}})
+        with pytest.raises(HTTPException) as exc:
+            await server.annulla_bulk_vendite(result['batch_id'])
+        assert exc.value.status_code == 409
+        assert (await database.prodotti.find_one({}))['giacenza_negozio'] == 8
+        assert await database.vendite_storni.count_documents({}) == 0
+        await database.vendite_bulk_imports.update_one({'id': result['batch_id']}, {'$set': {'inseriti': 1}})
+        await server.annulla_bulk_vendite(result['batch_id'])
+        archive = await database.vendite_storni.find_one({})
+        assert archive['vendita_originale'] == original
+        assert archive['operatore'] == 'operatore-locale'
+    asyncio.run(scenario())

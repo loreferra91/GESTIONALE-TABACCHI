@@ -4,7 +4,9 @@ import { api, API, apiErrorMessage } from "../lib/api";
 import { Card, Badge, formatEur, formatNum } from "../components/UI";
 import { toast } from "sonner";
 import { ArrowCounterClockwise, ArrowClockwise, Trash } from "@phosphor-icons/react";
-import { parseBulkQuantity, parseBulkSales } from "../lib/bulkSales";
+import { bulkPreview, parseBulkQuantity, parseBulkSales } from "../lib/bulkSales";
+
+import { bulkOperationFor, confirmBulkOperation } from "../lib/bulkOperation";
 
 function UndoLastPanel({ testId, title, createdAt, description, buttonLabel, busy, disabled, onUndo }) {
   return (
@@ -180,6 +182,7 @@ export default function Vendite() {
     if (bulkRows.some(r => !r.codice.trim() || !Number.isSafeInteger(r.quantita) || r.quantita <= 0)) {
       return toast.error("Correggi le righe incomplete o le quantità: sono ammessi solo interi positivi");
     }
+    if (rowsWithStatus.some(r => r._stato !== "ok")) return toast.error("Correggi tutte le anomalie dell'anteprima prima dell'invio");
     const righe = bulkRows;
     if (!righe.length) {
       if (bulkExcludedRows.length) {
@@ -194,9 +197,11 @@ export default function Vendite() {
       const payload = { canale: bulkCanale, pagamento: bulkPagamento, righe: righe.map(x => ({ data: x.data, codice: x.codice, descrizione: x.descrizione, quantita: x.quantita, importo: x.importo })) };
       const fingerprint = JSON.stringify(payload);
       if (bulkRequest.current?.fingerprint !== fingerprint) {
-        bulkRequest.current = { fingerprint, key: crypto.randomUUID() };
+        bulkRequest.current = { fingerprint, ...await bulkOperationFor(payload) };
       }
       const r = await api.post("/vendite/bulk", { ...payload, idempotency_key: bulkRequest.current.key });
+      // A cleanup failure must not hide a successful server response.
+      try { confirmBulkOperation(bulkRequest.current); } catch (_) { /* Reuse remains safe. */ }
       bulkRequest.current = null;
       setBulkResult(r.data);
       if (r.data.batch_id) setLastBulkImport({ id: r.data.batch_id, ...r.data, status: "active" });
@@ -239,12 +244,7 @@ export default function Vendite() {
   }, [bulkText, bulkData]);
 
   // Deriva stato in tempo reale
-  const rowsWithStatus = useMemo(() => bulkRows.map(r => {
-    const trimmed = (r.codice || "").trim();
-    const known = trimmed && prodMap.has(trimmed);
-    const stato = !trimmed ? "vuoto" : !known ? "sconosciuto" : (r.quantita <= 0 ? "qta zero" : (r.importo <= 0 ? "importo zero" : "ok"));
-    return { ...r, _known: known, _stato: stato };
-  }), [bulkRows, prodMap]);
+  const rowsWithStatus = useMemo(() => bulkPreview(bulkRows, prodMap), [bulkRows, prodMap]);
   const bulkTotals = useMemo(() => rowsWithStatus.reduce((acc, row) => {
     if (row.quantita > 0) acc.pezzi += row.quantita;
     if (row.importo > 0) acc.importo += row.importo;
@@ -508,7 +508,7 @@ export default function Vendite() {
                 <thead>
                   <tr>
                     <th>#</th><th>Data</th><th>Codice</th><th className="wrap">Descrizione</th>
-                    <th className="text-right">Qtà</th><th className="text-right">Importo</th><th>Stato</th><th></th>
+                    <th className="text-right">Qtà</th><th className="text-right">Importo</th><th>Stock attuale</th><th>Stock previsto</th><th>Stato</th><th></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -537,7 +537,7 @@ export default function Vendite() {
                         <td className="text-right">
                           <input data-testid={`bulk-row-${i}-importo`} type="number" step="0.01" min={0} value={r.importo} onChange={e => updateBulkRow(i, "importo", parseFloat(e.target.value) || 0)} className="border border-slate-200 rounded-md px-2 py-1 text-sm font-mono w-20 text-right bg-white" />
                         </td>
-                        <td><Badge tone={tone}>{label}</Badge></td>
+                        <td>{r._stock ?? "—"}</td><td>{r._after ?? "—"}{r._duplicates > 1 && <small> · {r._duplicates} righe aggregate</small>}</td><td><Badge tone={tone}>{label}</Badge></td>
                         <td className="text-right">
                           <button data-testid={`bulk-del-${i}`} onClick={() => removeBulkRow(i)} className="text-red-600 hover:text-red-800" title="Elimina riga">
                             <Trash size={14} />

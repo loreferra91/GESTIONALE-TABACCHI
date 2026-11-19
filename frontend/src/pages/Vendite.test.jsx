@@ -8,7 +8,9 @@ import { api } from "../lib/api";
 let container, root;
 beforeEach(async () => {
   global.IS_REACT_ACT_ENVIRONMENT = true;
-  Object.defineProperty(global, 'crypto', { configurable: true, value: { randomUUID: jest.fn(() => 'test-key-123456789') } });
+  Object.defineProperty(global, 'crypto', { configurable: true, value: require('crypto').webcrypto });
+  global.TextEncoder = require('util').TextEncoder;
+  localStorage.clear();
   api.get.mockImplementation(path => Promise.resolve({ data:
     path === '/vendite/totali' ? { importo: 1503, pezzi: 1002, righe: 501 } :
     path === '/prodotti' ? [{ codice: 'P1', prezzo: 5 }] :
