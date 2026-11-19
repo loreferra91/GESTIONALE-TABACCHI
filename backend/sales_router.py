@@ -126,7 +126,7 @@ def create_sales_router(
             {"$group": {"_id": None, "importo": {"$sum": "$importo"},
                         "pezzi": {"$sum": "$quantita"}, "righe": {"$sum": 1}}},
         ]).to_list(1)
-        return {k: result[0][k] for k in ("importo", "pezzi", "righe")} if result else {"importo": 0, "pezzi": 0, "righe": 0}
+        return {"importo": normalize_money(result[0]["importo"]), "pezzi": result[0]["pezzi"], "righe": result[0]["righe"]} if result else {"importo": 0, "pezzi": 0, "righe": 0}
 
     @router.post("/vendite")
     async def add_vendita(
@@ -143,10 +143,22 @@ def create_sales_router(
         key = str(idempotency_key or "").strip() or None
         if key and not 10 <= len(key) <= 160:
             raise HTTPException(422, "X-Idempotency-Key deve contenere da 10 a 160 caratteri")
+        fingerprint = _request_fingerprint(vendita.model_dump())
+
+        def replay_manual(existing):
+            saved = existing.get("request_fingerprint")
+            if saved and saved != fingerprint:
+                raise HTTPException(409, "Chiave già usata con dati diversi")
+            if not saved:
+                for field in ("data", "codice", "quantita", "importo", "canale", "pagamento", "colonna"):
+                    if existing.get(field) != getattr(vendita, field):
+                        raise HTTPException(409, "Chiave legacy già usata: verificare la vendita originale")
+            return existing
+
         if key:
             existing = await db.vendite.find_one({"idempotency_key": key}, {"_id": 0})
             if existing:
-                return existing
+                return replay_manual(existing)
 
         product = await db.prodotti.find_one({"codice": codice}, {"_id": 0})
         if not product:
@@ -171,6 +183,7 @@ def create_sales_router(
         sale_doc = VenditaGiornaliera(**payload).model_dump()
         if key:
             sale_doc["idempotency_key"] = key
+            sale_doc["request_fingerprint"] = fingerprint
 
         async def operation(session):
             kwargs = session_kwargs(session)
@@ -179,7 +192,7 @@ def create_sales_router(
                     {"idempotency_key": key}, {"_id": 0}, **kwargs
                 )
                 if existing:
-                    return existing
+                    return replay_manual(existing)
 
             column_changed = False
             product_changed = False

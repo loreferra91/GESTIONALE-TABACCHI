@@ -496,7 +496,7 @@ export default function Vendite() {
                 <div className="flex gap-2 text-xs">
                   <Badge tone="ok">OK {rowsWithStatus.filter(r => r._stato === "ok").length}</Badge>
                   <Badge tone="error">Sconosciuto {rowsWithStatus.filter(r => r._stato === "sconosciuto").length}</Badge>
-                  <Badge tone="warning">Errori {rowsWithStatus.filter(r => ["qta zero", "importo zero", "vuoto"].includes(r._stato)).length}</Badge>
+                  <Badge tone="warning">Errori {rowsWithStatus.filter(r => r._stato !== "ok" && r._stato !== "sconosciuto").length}</Badge>
                 </div>
                 <button data-testid="bulk-clear-all" onClick={clearBulk} className="text-red-600 hover:text-red-800 flex items-center gap-1 text-xs font-bold uppercase tracking-wider">
                   <Trash size={14} /> Svuota tutto

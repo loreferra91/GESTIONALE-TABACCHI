@@ -49,3 +49,8 @@ test('anteprima somma stesso codice e blocca stock aggregato insufficiente', () 
   const result = bulkPreview(rows, new Map([['P1', { giacenza_negozio: 4 }]]));
   expect(result.every(r => r._stato === 'stock insufficiente' && r._after === -1 && r._duplicates === 2)).toBe(true);
 });
+
+test('il formato verticale conserva le virgole decimali senza scambiare le colonne', () => {
+  const result = parseBulkSales('P1\nProdotto\n2,0\n6,40', '2026-11-19');
+  expect(result.rows[0]).toMatchObject({ codice: 'P1', quantita: 2, importo: 6.4 });
+});

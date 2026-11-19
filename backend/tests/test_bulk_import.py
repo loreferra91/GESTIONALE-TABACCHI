@@ -362,3 +362,18 @@ def test_bulk_undo_archives_original_and_rejects_incomplete_batch(monkeypatch):
         assert archive['vendita_originale'] == original
         assert archive['operatore'] == 'operatore-locale'
     asyncio.run(scenario())
+
+
+def test_manual_idempotency_conflicting_payload_is_rejected(monkeypatch):
+    database = AsyncMongoMockClient()['manual_fingerprint_test']
+    monkeypatch.setattr(server, 'db', database)
+    async def scenario():
+        await database.prodotti.insert_one({'codice': 'P1', 'giacenza_negozio': 10, 'venduti_negozio': 0})
+        body = server.VenditaIn(data='2026-11-19', codice='P1', quantita=2, importo=10)
+        original = await server.add_vendita(body, 'manual-fingerprint-key')
+        assert await server.add_vendita(body, 'manual-fingerprint-key') == original
+        with pytest.raises(HTTPException) as exc:
+            await server.add_vendita(body.model_copy(update={'quantita': 3}), 'manual-fingerprint-key')
+        assert exc.value.status_code == 409
+        assert (await database.prodotti.find_one({}))['giacenza_negozio'] == 8
+    asyncio.run(scenario())
