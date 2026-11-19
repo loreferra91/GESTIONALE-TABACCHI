@@ -541,6 +541,36 @@ def _validate_required_index_results(results: List[Dict[str, Any]]) -> None:
         )
 
 
+async def run_operational_migrations():
+    """Historical repairs, explicitly invoked; never silently run at normal startup."""
+    await migrate_auto_order_2_schema(db)
+    product_ids_created = await ensure_product_ids()
+    if product_ids_created:
+        logging.info("Assigned IDs to %s legacy products", product_ids_created)
+    aliases_merged = await reconcile_adm_product_aliases()
+    if aliases_merged:
+        logging.info("Unified %s verified ADM product aliases", aliases_merged)
+    products_restored = await restore_canonical_product_snapshots()
+    if products_restored:
+        logging.info("Restored %s canonical ADM product snapshots", products_restored)
+    products_reconciled = await reconcile_all_vending_stock()
+    if products_reconciled:
+        logging.info("Reconciled %s product vending stock caches", products_reconciled)
+    vending_column_migration = await migrate_vending_column_zero_padding(
+        db, create_backup_snapshot
+    )
+    logging.info("Vending column zero-padding migration: %s", vending_column_migration)
+    vending_cash_reconciliation = await reconcile_vending_cash_state()
+    logging.info("Vending cash state reconciliation: %s", vending_cash_reconciliation)
+    smart_venue_repair = await repair_smart_venue_auto_order_2026_10_12()
+    if smart_venue_repair.get("righe_riparate"):
+        logging.info(
+            "Repaired Smart Venue for %s receipt rows (%s pieces)",
+            smart_venue_repair["righe_riparate"],
+            smart_venue_repair["pezzi_ripristinati"],
+        )
+
+
 async def on_start():
     try:
         await seed_if_empty()
@@ -619,32 +649,10 @@ async def on_start():
             db.app_migrations.create_index("id", unique=True),
             db.anomalie_ignorate.create_index("key", unique=True),
         )
-        await migrate_auto_order_2_schema(db)
-        product_ids_created = await ensure_product_ids()
-        if product_ids_created:
-            logging.info("Assigned IDs to %s legacy products", product_ids_created)
-        aliases_merged = await reconcile_adm_product_aliases()
-        if aliases_merged:
-            logging.info("Unified %s verified ADM product aliases", aliases_merged)
-        products_restored = await restore_canonical_product_snapshots()
-        if products_restored:
-            logging.info("Restored %s canonical ADM product snapshots", products_restored)
-        products_reconciled = await reconcile_all_vending_stock()
-        if products_reconciled:
-            logging.info("Reconciled %s product vending stock caches", products_reconciled)
-        vending_column_migration = await migrate_vending_column_zero_padding(
-            db, create_backup_snapshot
-        )
-        logging.info("Vending column zero-padding migration: %s", vending_column_migration)
-        vending_cash_reconciliation = await reconcile_vending_cash_state()
-        logging.info("Vending cash state reconciliation: %s", vending_cash_reconciliation)
-        smart_venue_repair = await repair_smart_venue_auto_order_2026_10_12()
-        if smart_venue_repair.get("righe_riparate"):
-            logging.info(
-                "Repaired Smart Venue for %s receipt rows (%s pieces)",
-                smart_venue_repair["righe_riparate"],
-                smart_venue_repair["pezzi_ripristinati"],
-            )
+        if os.environ.get("RUN_STARTUP_DATA_MIGRATIONS", "false").lower() == "true":
+            await run_operational_migrations()
+        else:
+            logging.info("Operational data migrations disabled; use the controlled migration procedure")
     except Exception as e:
         logging.exception("seed failed: %s", e)
         if _is_production():

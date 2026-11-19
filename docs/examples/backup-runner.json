@@ -1,0 +1,7 @@
+{
+  "dump_command": ["mongodump", "--config=/private/backup-source.yml", "--archive", "--gzip"],
+  "output_dir": "/independent-mounted-backup/gestionale",
+  "gpg_home": "/private/backup-public-keyring",
+  "recipient": "REPLACE_WITH_VERIFIED_PUBLIC_KEY_FINGERPRINT",
+  "keep": 7
+}

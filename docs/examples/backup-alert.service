@@ -1,0 +1,6 @@
+# TEMPLATE ONLY. Logs locally; configure human notification separately after approval.
+[Unit]
+Description=Record independent backup failure
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/logger -p user.err Gestionale independent backup failed; inspect last-success.json

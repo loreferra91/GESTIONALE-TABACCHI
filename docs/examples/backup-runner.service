@@ -1,0 +1,15 @@
+# TEMPLATE ONLY. Do not install before selecting destination, keys and source scope.
+[Unit]
+Description=Gestionale independent encrypted backup
+StartLimitIntervalSec=3600
+StartLimitBurst=3
+OnFailure=backup-alert.service
+[Service]
+Type=oneshot
+User=gestionale-backup
+UMask=0077
+ExecStart=/usr/bin/python3 /opt/gestionale/scripts/encrypted_backup.py --config /private/backup-runner.json
+Restart=on-failure
+RestartSec=60
+NoNewPrivileges=true
+PrivateTmp=true
