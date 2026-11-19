@@ -8,6 +8,12 @@ from typing import Any, Callable, Dict, List
 from fastapi import APIRouter, HTTPException
 
 
+if __package__:
+    from .business_time import business_day
+else:
+    from business_time import business_day
+
+
 def parse_sale_date(value: Any):
     raw = str(value or "").strip()
     if not raw:
@@ -504,8 +510,22 @@ def create_dashboard_router(
             raise HTTPException(422, "Il periodo deve essere di 7, 30 o 365 giorni")
 
         db = get_database()
-        app_sales = await db.vendite.find(
-            {},
+        last_day = None
+        async for row in db.vendite.find({}, {"_id": 0, "data": 1}):
+            day = parse_sale_date(row.get("data"))
+            if day and (last_day is None or day > last_day):
+                last_day = day
+        window_query = {}
+        if last_day:
+            start = (last_day - timedelta(days=2 * days - 1)).isoformat()
+            until = (last_day + timedelta(days=1)).isoformat()
+            # Preserve parsing of non-ISO legacy dates; constrain canonical rows on the indexed field.
+            window_query = {"$or": [
+                {"data": {"$gte": start, "$lt": until}},
+                {"data": {"$not": {"$regex": r"^\d{4}-\d{2}-\d{2}"}}},
+            ]}
+        app_sales = db.vendite.find(
+            window_query,
             {
                 "_id": 0,
                 "data": 1,
@@ -517,9 +537,9 @@ def create_dashboard_router(
                 "pagamento": 1,
                 "created_at": 1,
             },
-        ).to_list(None)
+        )
         parsed_sales = []
-        for sale in app_sales:
+        async for sale in app_sales:
             parsed_day = parse_sale_date(sale.get("data"))
             if parsed_day is None:
                 continue
@@ -725,7 +745,7 @@ def create_dashboard_router(
             [pivot_result["kpi"].get("valore_venduto") or 0, -(pivot_result["kpi"].get("valore_acquistato") or 0)]
         )
 
-        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        today = business_day().isoformat()
         today_sales = {"tot": Decimal(0), "pezzi": 0}
         async for sale in db.vendite.find(
             {"data": {"$regex": f"^{today}"}}, {"importo": 1, "quantita": 1}

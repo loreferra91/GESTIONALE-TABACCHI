@@ -13,6 +13,12 @@ class FakeCursor:
     def __init__(self, documents):
         self.documents = documents
 
+    def __aiter__(self):
+        async def rows():
+            for row in self.documents:
+                yield row
+        return rows()
+
     async def to_list(self, _length):
         return self.documents
 
