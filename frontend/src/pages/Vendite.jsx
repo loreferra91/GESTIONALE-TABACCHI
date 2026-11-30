@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, useRef, useMemo } from "react";
 import Layout from "../components/Layout";
-import { api, API, apiErrorMessage } from "../lib/api";
+import { api, apiErrorMessage } from "../lib/api";
 import { Card, Badge, formatEur, formatNum } from "../components/UI";
 import { toast } from "sonner";
 import { ArrowCounterClockwise, ArrowClockwise, Trash } from "@phosphor-icons/react";
@@ -308,9 +308,9 @@ export default function Vendite() {
     const fd = new FormData();
     fd.append("file", file);
     try {
-      const r = await fetch(`${API}/vendite/preview-csv-vending?pagamento=${encodeURIComponent(defaultPayment)}`, { method: "POST", body: fd });
-      if (!r.ok) throw new Error((await r.text()) || r.statusText);
-      const j = await r.json();
+      const { data: j } = await api.post("/vendite/preview-csv-vending", fd, {
+        params: { pagamento: defaultPayment },
+      });
       setCsvPreview(j);
       if (!j.righe) toast.info("Nessuna nuova vendita da importare");
     } catch (err) {
@@ -345,9 +345,9 @@ export default function Vendite() {
     const fd = new FormData();
     fd.append("file", csvFile);
     try {
-      const r = await fetch(`${API}/vendite/import-csv-vending?pagamento=${encodeURIComponent(csvPag)}`, { method: "POST", body: fd });
-      if (!r.ok) throw new Error((await r.text()) || r.statusText);
-      const j = await r.json();
+      const { data: j } = await api.post("/vendite/import-csv-vending", fd, {
+        params: { pagamento: csvPag },
+      });
       setCsvResult(j);
       if (j.batch_id) setLastCsvImport({ id: j.batch_id, ...j, status: "active" });
       toast.success(j.inseriti
