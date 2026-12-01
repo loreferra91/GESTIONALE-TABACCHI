@@ -334,7 +334,11 @@ def create_excel_import_router(
                     "giacenza_aggiornata_il": snapshot_at,
                     "giacenza_sorgente": "IMPORT_EXCEL",
                 }
-                operations.append(UpdateOne({"colonna": column}, {"$set": data}, upsert=True))
+                operations.append(UpdateOne(
+                    {"colonna": column},
+                    {"$set": data, "$setOnInsert": {"id": str(uuid.uuid4())}},
+                    upsert=True,
+                ))
                 if data["codice"]:
                     imported_codes.add(data["codice"])
             except Exception:
