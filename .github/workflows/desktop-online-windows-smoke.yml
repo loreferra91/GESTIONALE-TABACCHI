@@ -1,0 +1,52 @@
+name: Desktop online Windows launch smoke
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/desktop-online-windows-smoke.yml'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: GitHub release tag to install and launch
+        required: false
+        default: desktop-online-v1.0.0-beta.1
+
+permissions:
+  contents: read
+
+jobs:
+  install-and-launch:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download published Windows installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || 'desktop-online-v1.0.0-beta.1' }}
+        run: |
+          gh release download $env:RELEASE_TAG `
+            --repo loreferra91/GESTIONALE-TABACCHI `
+            --pattern '*Windows-x64.exe' `
+            --dir $env:RUNNER_TEMP
+
+      - name: Install for current user and launch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Get-ChildItem $env:RUNNER_TEMP -Filter '*Windows-x64.exe' | Select-Object -First 1
+          if (-not $setup) { throw 'Windows installer was not downloaded' }
+          $install = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installer exit code: $($install.ExitCode)" }
+          $exe = Join-Path $env:LOCALAPPDATA 'Gestionale Tabacchi Online\gestionale_tabacchi_online.exe'
+          if (-not (Test-Path $exe)) { throw 'Installed desktop executable is missing' }
+          $app = Start-Process -FilePath $exe -PassThru
+          try {
+            Start-Sleep -Seconds 8
+            $app.Refresh()
+            if ($app.HasExited) { throw "Desktop app exited during launch: $($app.ExitCode)" }
+            Write-Output "Windows desktop app started (PID $($app.Id))"
+          } finally {
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+          }

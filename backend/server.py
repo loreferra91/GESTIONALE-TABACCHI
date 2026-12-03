@@ -604,6 +604,9 @@ async def on_start():
             db.listino_adm.create_index("codice"),
             db.vendite.create_index("data"),
             db.vendite.create_index("codice"),
+            db.vendite.create_index("batch_id"),
+            db.vendite_bulk_imports.create_index("id", unique=True, sparse=True),
+            db.vendite_bulk_imports.create_index("idempotency_key", unique=True, sparse=True),
             db.vendite.create_index([("data", 1), ("codice", 1)]),
             db.vendite.create_index("csv_event_key", unique=True, sparse=True),
             db.vendite.create_index("idempotency_key", unique=True, sparse=True),
@@ -627,6 +630,7 @@ async def on_start():
             db.reconciliation_cases.create_index([("stato", 1), ("updated_at", -1)]),
             db.audit_events.create_index([("created_at", -1)]),
             db.audit_events.create_index([("entita", 1), ("entita_id", 1), ("created_at", -1)]),
+            db.audit_events.create_index([("azione", 1), ("idempotency_key", 1)]),
             db.backup_snapshots.create_index("created_at"),
             db.backup_snapshot_items.create_index([("snapshot_id", 1), ("collection", 1)]),
             db.backup_snapshot_items.create_index([("snapshot_id", 1), ("collection", 1), ("position", 1)]),
@@ -1329,6 +1333,7 @@ sales = create_sales_router(
 )
 sales_router = sales["router"]
 list_vendite = sales["list_vendite"]
+totali_vendite = sales["totali_vendite"]
 add_vendita = sales["add_vendita"]
 del_vendita = sales["del_vendita"]
 ultima_vendita_manuale = sales["ultima_vendita_manuale"]
