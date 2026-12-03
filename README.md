@@ -6,6 +6,8 @@ Il confronto sperimentale e in sola lettura con Auto-Order 3.0 è documentato
 in [`docs/AUTO_ORDER_3.md`](docs/AUTO_ORDER_3.md); le conferme restano su 2.0.
 
 Gestionale full stack per prodotti, magazzino, vending, vendite, ordini e cassa.
+Per gli installer Windows e macOS che aprono il servizio online, vedi
+[`docs/DESKTOP_ONLINE.md`](docs/DESKTOP_ONLINE.md).
 La WebApp e MongoDB sono la fonte operativa: Auto-Order usa solo le vendite
 native e le scorte correnti. Excel è un archivio e uno strumento di import
 legacy controllato; gli export PDF/Excel sono facoltativi. La verifica della

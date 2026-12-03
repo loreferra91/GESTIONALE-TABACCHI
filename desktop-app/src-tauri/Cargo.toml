@@ -1,0 +1,18 @@
+[package]
+name = "gestionale_tabacchi_online"
+version = "1.0.0"
+description = "Desktop access to the existing online Gestionale Tabacchi"
+authors = ["Gestionale Tabacchi"]
+license = "UNLICENSED"
+edition = "2021"
+rust-version = "1.78"
+
+[lib]
+name = "gestionale_tabacchi_online_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
