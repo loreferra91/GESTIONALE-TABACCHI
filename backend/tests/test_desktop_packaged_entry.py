@@ -25,7 +25,7 @@ def test_self_test_has_no_side_effects(tmp_path, capsys):
         entry, "preflight_assets", return_value={"assets": "ok"}
     ) as verify:
         assert entry.main(["--self-test"]) == 0
-        verify.assert_called_once_with(tmp_path)
+        verify.assert_called_once_with(tmp_path, import_backend=True)
     assert "no network" in capsys.readouterr().out
 
 

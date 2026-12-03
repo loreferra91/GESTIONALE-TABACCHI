@@ -32,7 +32,7 @@ def bundle_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
-def preflight_assets(root: Path) -> dict:
+def preflight_assets(root: Path, *, import_backend: bool = False) -> dict:
     index = root / "frontend" / "build" / "index.html"
     if not index.is_file() or not (root / "frontend" / "build" / "static").is_dir():
         raise SidecarPreflightError("Bundled React production build is missing")
@@ -40,6 +40,24 @@ def preflight_assets(root: Path) -> dict:
         raise SidecarPreflightError("Bundled FastAPI backend is missing")
     if importlib.util.find_spec("uvicorn") is None:
         raise SidecarPreflightError("Uvicorn dependency missing")
+    if import_backend:
+        # A self-test runs in its own short-lived process. Import the whole
+        # backend with a non-routable Mongo target to catch missing frozen
+        # modules without connecting to a database or caching a fake client
+        # in the real service process.
+        previous = {name: os.environ.get(name) for name in ("MONGO_URL", "DB_NAME")}
+        os.environ["MONGO_URL"] = "mongodb://127.0.0.1:1"
+        os.environ["DB_NAME"] = "desktop_bundle_selftest"
+        try:
+            importlib.import_module("backend.server")
+        except ImportError as exc:
+            raise SidecarPreflightError(f"Bundled backend import failed: {exc}") from exc
+        finally:
+            for name, value in previous.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
     return {"assets": "ok", "backend_import": "ok", "production_writes": False}
 
 
@@ -198,13 +216,15 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--control-stdin requires --serve")
     try:
         if args.self_test:
-            preflight_assets(bundle_root())
+            preflight_assets(bundle_root(), import_backend=True)
             print("DESKTOP SIDECAR ASSETS PASS — no network, no DB access")
             return 0
         if args.show_login:
             return show_login()
         return run_service(control_stdin=args.control_stdin)
     except Exception as exc:
+        if args.self_test:
+            print(f"Sidecar self-test blocked: {exc}", file=sys.stderr)
         # Never log mongo URI, OS keychain credentials, or exception payload.
         print(f"Sidecar startup blocked ({type(exc).__name__}). Check local secure preflight.",
               file=sys.stderr)
