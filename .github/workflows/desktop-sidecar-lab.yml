@@ -112,6 +112,32 @@ jobs:
           test "${#apps[@]}" -eq 1
           "${apps[0]}/Contents/MacOS/gestionale-runtime" --self-test
 
+      - name: Verify installed Windows launcher and embedded Python runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Get-ChildItem "desktop-app/src-tauri/target/${{ matrix.target }}/release/bundle/nsis" -Filter '*-setup.exe' | Select-Object -First 1
+          if (-not $setup) { throw 'Windows installer missing' }
+          $install = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installer exit code: $($install.ExitCode)" }
+          $directory = Join-Path $env:LOCALAPPDATA 'Gestionale Tabacchi Runtime Lab'
+          $runtime = Join-Path $directory 'gestionale-runtime.exe'
+          $launcher = Join-Path $directory 'gestionale_tabacchi_desktop_preview.exe'
+          if (-not (Test-Path $runtime) -or -not (Test-Path $launcher)) {
+            throw 'Installed launcher or backend missing'
+          }
+          & $runtime --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Installed backend self-test failed' }
+          $app = Start-Process -FilePath $launcher -PassThru
+          try {
+            Start-Sleep -Seconds 8
+            $app.Refresh()
+            if ($app.HasExited) { throw "Launcher exited: $($app.ExitCode)" }
+          } finally {
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+          }
+
       - name: Archive unsigned lab installers
         uses: actions/upload-artifact@v4
         with:
