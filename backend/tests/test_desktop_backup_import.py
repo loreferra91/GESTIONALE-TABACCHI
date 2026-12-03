@@ -7,8 +7,11 @@ import json
 import pytest
 from fastapi import HTTPException, UploadFile
 from mongomock_motor import AsyncMongoMockClient
+from motor.motor_asyncio import AsyncIOMotorClient
+from uuid import uuid4
 
 from backend.backup_router import BACKUP_COLLECTIONS, OPTIONAL_BACKUP_COLLECTIONS, create_backup_router
+from backend.tests.test_desktop_sale_replica import _safe_url
 
 
 def export_payload(*, omit=()):
@@ -93,5 +96,50 @@ def test_desktop_import_rejects_bad_file_without_changing_local_data(damage):
         assert error.value.status_code == 422
         assert await database.prodotti.count_documents({"id": "local-product"}) == 1
         assert await database.backup_snapshots.count_documents({}) == 0
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.certification
+def test_desktop_import_commits_on_disposable_replica_set():
+    url = _safe_url()
+
+    async def scenario():
+        client = AsyncIOMotorClient(url, serverSelectionTimeoutMS=4000)
+        name = "gestionale_cert_desktop_import_" + uuid4().hex
+        database = client[name]
+        try:
+            hello = await client.admin.command("hello")
+            if hello.get("setName") != "rsDesktopCert" or not hello.get("isWritablePrimary"):
+                pytest.fail("Expected disposable rsDesktopCert before any write")
+
+            async def read_capped(file, max_bytes):
+                assert max_bytes == 100 * 1024 * 1024
+                return await file.read()
+
+            async def run_transactionally(operation):
+                async with await client.start_session() as session:
+                    return await session.with_transaction(operation)
+
+            router = create_backup_router(
+                get_database=lambda: database,
+                session_kwargs=lambda session: {"session": session} if session else {},
+                run_transactionally=run_transactionally,
+                read_capped=read_capped,
+                desktop_strict_mode=lambda: True,
+            )
+            await database.prodotti.insert_one({"id": "before"})
+            payload = export_payload()
+            file = UploadFile(filename="online.json", file=io.BytesIO(json.dumps(payload).encode()))
+            result = await router["backup_restore_file"](file)
+            assert result["ok"]
+            assert await database.prodotti.count_documents({"id": "online-product"}) == 1
+            old = await database.backup_snapshot_items.find_one({
+                "snapshot_id": result["pre_restore_backup"], "collection": "prodotti",
+            })
+            assert old["doc"]["id"] == "before"
+        finally:
+            await client.drop_database(name)
+            client.close()
 
     asyncio.run(scenario())
