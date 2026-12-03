@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
+from pymongo import ReturnDocument
 
 
 def create_csv_vending_sales_router(
@@ -229,6 +230,17 @@ def create_csv_vending_sales_router(
 
                 if colonna:
                     column = await db.vending.find_one({"colonna": colonna})
+                    if column and not column.get("id"):
+                        # Legacy Excel imports could create columns without an ID.
+                        # Keep the ID chosen by a concurrent import, if any.
+                        column_key = {"_id": column["_id"]}
+                        column = await db.vending.find_one_and_update(
+                            {**column_key, "id": column.get("id")},
+                            {"$set": {"id": str(uuid.uuid4())}},
+                            return_document=ReturnDocument.AFTER,
+                        ) or await db.vending.find_one(column_key)
+                        if not column or not column.get("id"):
+                            raise ValueError(f"colonna {colonna} non più disponibile")
                     if column:
                         if codice and column.get("codice") and str(column.get("codice")) != codice:
                             raise ValueError(

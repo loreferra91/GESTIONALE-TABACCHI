@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from mongomock_motor import AsyncMongoMockClient
+from openpyxl import Workbook
 from pymongo.errors import DuplicateKeyError
 from starlette.datastructures import UploadFile
 
@@ -158,7 +159,8 @@ def test_cash_csv_increments_vending_cash_but_cards_do_not(monkeypatch):
     assert ledger["totale"] == 11.8
 
 
-def test_csv_import_can_be_undone_with_stock_column_and_cash_restored(monkeypatch):
+@pytest.mark.parametrize("column_identity", [{"id": "column-1"}, {}, {"id": None}, {"id": ""}])
+def test_csv_import_can_be_undone_with_stock_column_and_cash_restored(monkeypatch, column_identity):
     database = fresh_db(monkeypatch)
     raw = (
         "Data;Nome prodotto;Prezzo;Colonna;Codice AAMS;Categoria;Pagamento\n"
@@ -180,8 +182,8 @@ def test_csv_import_can_be_undone_with_stock_column_and_cash_restored(monkeypatc
             "giacenza_vending": 10,
             "venduti_vending": 0,
         })
-        await database.vending.insert_one({
-            "id": "column-1",
+        column_ref = await database.vending.insert_one({
+            **column_identity,
             "colonna": "B02",
             "codice": "AMMS1001",
             "giacenza": 5,
@@ -190,12 +192,12 @@ def test_csv_import_can_be_undone_with_stock_column_and_cash_restored(monkeypatc
         upload = UploadFile(filename="vendite.csv", file=io.BytesIO(raw.encode()))
         imported = await server.import_csv_vending(upload)
         product_after_import = await database.prodotti.find_one({"id": "product-1"}, {"_id": 0})
-        column_after_import = await database.vending.find_one({"id": "column-1"}, {"_id": 0})
+        column_after_import = await database.vending.find_one({"_id": column_ref.inserted_id}, {"_id": 0})
         cash_after_import = await server._vending_cash_balance()
         latest = await server.ultimo_csv_vending()
         undone = await server.annulla_csv_vending(imported["batch_id"])
         product_after_undo = await database.prodotti.find_one({"id": "product-1"}, {"_id": 0})
-        column_after_undo = await database.vending.find_one({"id": "column-1"}, {"_id": 0})
+        column_after_undo = await database.vending.find_one({"_id": column_ref.inserted_id}, {"_id": 0})
         cash_after_undo = await server._vending_cash_balance()
         remaining = await database.vendite.find({"batch_id": imported["batch_id"]}).to_list(10)
         active_accounting = await database.vending_accounting_snapshots.find_one(
@@ -218,6 +220,10 @@ def test_csv_import_can_be_undone_with_stock_column_and_cash_restored(monkeypatc
     assert imported["batch_id"]
     assert product_after_import["giacenza_vending"] == 4
     assert product_after_import["venduti_vending"] == 1
+    assert column_after_import["id"]
+    if column_identity.get("id"):
+        assert column_after_import["id"] == column_identity["id"]
+    assert column_after_undo["id"] == column_after_import["id"]
     assert column_after_import["giacenza"] == 4
     assert cash_after_import == 105.8
     assert latest["id"] == imported["batch_id"]
@@ -231,6 +237,28 @@ def test_csv_import_can_be_undone_with_stock_column_and_cash_restored(monkeypatc
     assert undone["contabilita_ripristinata"] is True
     assert active_accounting["id"] == "previous-accounting"
     assert ledger_events == []
+
+
+def test_excel_import_assigns_and_preserves_vending_column_id(monkeypatch):
+    database = fresh_db(monkeypatch)
+    worksheet = Workbook().active
+    worksheet.append(["Header"])
+    worksheet.append(["Header"])
+    worksheet.append(["Header"])
+    worksheet.append(["B02", "AMMS1001", "PRODOTTO", 5, 10, 2])
+
+    async def scenario():
+        await database.prodotti.insert_one({"codice": "AMMS1001"})
+        assert (await server._import_vending(worksheet))["inseriti"] == 1
+        original = await database.vending.find_one({"colonna": "B02"})
+        worksheet["D4"] = 6
+        assert (await server._import_vending(worksheet))["aggiornati"] == 1
+        updated = await database.vending.find_one({"colonna": "B02"})
+        assert original["id"]
+        assert updated["id"] == original["id"]
+        assert updated["giacenza"] == 6
+
+    asyncio.run(scenario())
 
 
 def test_same_csv_is_idempotent_and_does_not_change_stock_or_cash_twice(monkeypatch):

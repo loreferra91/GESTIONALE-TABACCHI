@@ -23,6 +23,41 @@ pub fn owned_running(state: &RuntimeState) -> Result<bool, String> {
 }
 
 #[tauri::command]
+pub fn local_runtime_running(
+    window: WebviewWindow,
+    state: State<'_, RuntimeState>,
+) -> Result<bool, String> {
+    require_main(&window)?;
+    owned_running(&state)
+}
+
+#[tauri::command]
+pub async fn show_local_login(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, RuntimeState>,
+) -> Result<String, String> {
+    require_main(&window)?;
+    if !owned_running(&state)? {
+        return Err("Avvia prima il backend locale.".into());
+    }
+    let output = app.shell().sidecar("gestionale-runtime")
+        .map_err(|_| "Questa build non contiene il backend.".to_string())?
+        .args(["--show-login"]).output().await
+        .map_err(|_| "Credenziali locali non disponibili.".to_string())?;
+    if !output.status.success() {
+        return Err("Credenziali locali non disponibili.".into());
+    }
+    let login = String::from_utf8(output.stdout)
+        .map_err(|_| "Credenziali locali non valide.".to_string())?;
+    let login = login.trim_end();
+    if !login.starts_with("desktop:") || login.len() > 256 || login.len() < 45 {
+        return Err("Credenziali locali non valide.".into());
+    }
+    Ok(login.to_string())
+}
+
+#[tauri::command]
 pub fn start_experimental_runtime(
     window: WebviewWindow,
     app: AppHandle,
@@ -37,7 +72,7 @@ pub fn start_experimental_runtime(
     // never search for a system python.exe or launch an untrusted executable.
     let binary = app.shell().sidecar("gestionale-runtime")
         .map_err(|_| "Questa build non contiene il sidecar FastAPI.".to_string())?;
-    let (mut rx, child) = binary.args(["--serve"]).spawn()
+    let (mut rx, child) = binary.args(["--serve", "--control-stdin"]).spawn()
         .map_err(|_| "Non è stato possibile eseguire il sidecar confezionato.".to_string())?;
     *guard = Some(child);
     drop(guard);
@@ -63,10 +98,10 @@ pub fn stop_experimental_runtime(
 ) -> Result<String, String> {
     require_main(&window)?;
     let mut guard = state.child.lock().map_err(|_| "Stato del backend non accessibile.".to_string())?;
-    let child = guard.take()
+    let child = guard.as_mut()
         .ok_or_else(|| "Non esiste un sidecar di questa applicazione da arrestare.".to_string())?;
-    child.kill().map_err(|_| "Non è stato possibile terminare il backend.".to_string())?;
-    Ok("Sidecar arrestato; il database MongoDB esterno non è stato fermato.".into())
+    child.write(b"shutdown\n").map_err(|_| "Non è stato possibile arrestare il backend.".to_string())?;
+    Ok("Arresto del gestionale locale richiesto.".into())
 }
 
 #[tauri::command]
@@ -86,8 +121,8 @@ pub fn stop_on_main_close(window: &Window, event: &tauri::WindowEvent) {
     if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
         if let Some(state) = window.app_handle().try_state::<RuntimeState>() {
             if let Ok(mut guard) = state.child.lock() {
-                if let Some(child) = guard.take() {
-                    let _ = child.kill();
+                if let Some(child) = guard.as_mut() {
+                    let _ = child.write(b"shutdown\n");
                 }
             }
         }

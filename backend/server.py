@@ -1,5 +1,5 @@
 from fastapi import FastAPI, APIRouter, HTTPException, UploadFile, File, Request
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 import base64
 import secrets
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from pydantic import BaseModel, Field, ConfigDict
 from typing import List, Optional, Dict, Any
 from datetime import datetime, timezone
@@ -233,6 +233,11 @@ def _desktop_strict_mode() -> bool:
     return os.environ.get("GESTIONALE_DESKTOP_STRICT_MODE") == "1"
 
 
+def _desktop_standalone_mode() -> bool:
+    """Independent local workspace: edits never enter the cloud-sync outbox."""
+    return _desktop_strict_mode() and os.environ.get("GESTIONALE_DESKTOP_STANDALONE_MODE") == "1"
+
+
 def _validate_runtime_security() -> None:
     """Fuori dall'ambiente locale credenziali e CORS espliciti sono obbligatori."""
     if not _requires_secure_runtime():
@@ -284,7 +289,7 @@ async def lifespan(_app: FastAPI):
         if not os.environ.get("GESTIONALE_DESKTOP_DEVICE_ID"):
             raise RuntimeError("Identità desktop assente")
     await on_start()
-    if _desktop_strict_mode():
+    if _desktop_strict_mode() and not _desktop_standalone_mode():
         await create_desktop_outbox_indexes(db)
     try:
         yield
@@ -293,6 +298,79 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="God Services Gestionale Tabacchi", lifespan=lifespan)
+
+_DESKTOP_SESSION_COOKIE = "gestionale_desktop_session"
+_desktop_session_token = secrets.token_urlsafe(32)
+_DESKTOP_ORIGIN = "http://127.0.0.1:18085"
+
+
+def _desktop_cookie_valid(request: Request) -> bool:
+    supplied = request.cookies.get(_DESKTOP_SESSION_COOKIE, "")
+    return bool(supplied) and secrets.compare_digest(supplied, _desktop_session_token)
+
+
+def _desktop_same_origin(request: Request) -> bool:
+    if request.headers.get("host", "").lower() != "127.0.0.1:18085":
+        return False
+    origin = request.headers.get("origin", "").rstrip("/")
+    referer = request.headers.get("referer", "")
+    if origin:
+        return origin == _DESKTOP_ORIGIN
+    if referer:
+        return referer.startswith(_DESKTOP_ORIGIN + "/")
+    return request.headers.get("sec-fetch-site", "").lower() == "same-origin"
+
+
+_DESKTOP_LOGIN_HTML = """<!doctype html><html lang="it"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Accesso locale — Gestionale Tabacchi</title>
+<style>body{font-family:system-ui,sans-serif;background:#edf2f7;color:#17283a;margin:0;padding:2rem}
+main{max-width:420px;margin:8vh auto;background:white;padding:2rem;border-radius:16px;box-shadow:0 10px 35px #18283a18}
+h1{font-size:1.55rem}label{display:block;margin:1.1rem 0 .4rem}input{box-sizing:border-box;width:100%;padding:.8rem;border:1px solid #9aabba;border-radius:8px;font-size:1rem}
+button{margin-top:1.5rem;background:#173d59;color:white;border:0;border-radius:8px;padding:.85rem 1.2rem;font-size:1rem;cursor:pointer}
+.error{color:#a6362e}</style></head><body><main><h1>Accesso al gestionale locale</h1>
+<p>Nel launcher scegli «Mostra accesso locale» e inserisci qui utente e password. I dati restano su questo computer.</p>
+<!--ERROR--><form method="post" action="/desktop-login" autocomplete="off">
+<label for="username">Utente</label><input id="username" name="username" required autocomplete="username">
+<label for="password">Password</label><input id="password" name="password" type="password" required autocomplete="current-password">
+<button type="submit">Accedi alla copia offline</button></form></main></body></html>"""
+
+
+@app.get("/desktop-login", include_in_schema=False)
+async def desktop_login_page(request: Request):
+    if not _desktop_standalone_mode():
+        raise HTTPException(404)
+    if _desktop_cookie_valid(request):
+        return RedirectResponse("/", status_code=303)
+    return HTMLResponse(_DESKTOP_LOGIN_HTML.replace("<!--ERROR-->", ""), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/desktop-login", include_in_schema=False)
+async def desktop_login_submit(request: Request):
+    if not _desktop_standalone_mode():
+        raise HTTPException(404)
+    if not _desktop_same_origin(request):
+        return PlainTextResponse("Origine non consentita", status_code=403)
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
+        return PlainTextResponse("Modulo non valido", status_code=415)
+    body = await request.body()
+    if len(body) > 4096:
+        return PlainTextResponse("Modulo troppo grande", status_code=413)
+    try:
+        fields = parse_qs(body.decode("utf-8"), max_num_fields=4)
+        supplied_username = fields.get("username", [""])[0]
+        supplied_password = fields.get("password", [""])[0]
+    except (UnicodeDecodeError, ValueError):
+        supplied_username = supplied_password = ""
+    username = os.environ.get("APP_USERNAME", "")
+    password = os.environ.get("APP_PASSWORD", "")
+    valid = bool(username and password) and secrets.compare_digest(supplied_username, username) and secrets.compare_digest(supplied_password, password)
+    if not valid:
+        html = _DESKTOP_LOGIN_HTML.replace("<!--ERROR-->", '<p class="error" role="alert">Credenziali non valide.</p>')
+        return HTMLResponse(html, status_code=401, headers={"Cache-Control": "no-store"})
+    response = RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store"})
+    response.set_cookie(_DESKTOP_SESSION_COOKIE, _desktop_session_token, httponly=True, samesite="strict", path="/")
+    return response
 api = APIRouter(prefix="/api")
 AGENT_SERVICE_PATHS = frozenset({
     "/api/agent/v1/status",
@@ -308,9 +386,15 @@ audit_router, _record_audit_event, list_audit_events = create_audit_router(
 @app.middleware("http")
 async def desktop_offline_write_guard(request: Request, call_next):
     """Block uninstrumented offline business writes pending full outbox coverage."""
-    if _desktop_strict_mode() and request.method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
-        # A single instrumented sale path only; all other writes fail closed.
-        if request.url.path != "/api/vendite" or request.method.upper() != "POST":
+    if _desktop_strict_mode() and not _desktop_standalone_mode() and request.method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
+        # The file restore is a deliberate local replacement after checksum
+        # validation; business writes remain limited to the instrumented sale.
+        path = request.url.path
+        permitted = request.method.upper() == "POST" and (
+            path in {"/api/vendite", "/api/backup/restore-file", "/api/backup/create"}
+            or (path.startswith("/api/backup/") and path.endswith("/restore"))
+        )
+        if not permitted:
             return JSONResponse(status_code=423, content={
                 "detail": "Operazione non ancora certificata per desktop offline",
             })
@@ -334,6 +418,9 @@ async def optional_basic_auth(request: Request, call_next):
         request.state.authenticated_user = "operatore-locale"
         return await call_next(request)
 
+    if _desktop_standalone_mode() and request_path == "/desktop-login":
+        return await call_next(request)
+
     if not credentials_configured:
         if _requires_secure_runtime():
             return PlainTextResponse(
@@ -342,6 +429,12 @@ async def optional_basic_auth(request: Request, call_next):
                 headers={"Cache-Control": "no-store"},
             )
         request.state.authenticated_user = "operatore-locale"
+        return await call_next(request)
+
+    if _desktop_standalone_mode() and _desktop_cookie_valid(request):
+        if request.method.upper() not in {"GET", "HEAD", "OPTIONS"} and not _desktop_same_origin(request):
+            return PlainTextResponse("Origine non consentita", status_code=403)
+        request.state.authenticated_user = username
         return await call_next(request)
 
     authorization = request.headers.get("Authorization", "")
@@ -593,6 +686,9 @@ async def on_start():
             db.listino_adm.create_index("codice"),
             db.vendite.create_index("data"),
             db.vendite.create_index("codice"),
+            db.vendite.create_index("batch_id"),
+            db.vendite_bulk_imports.create_index("id", unique=True, sparse=True),
+            db.vendite_bulk_imports.create_index("idempotency_key", unique=True, sparse=True),
             db.vendite.create_index([("data", 1), ("codice", 1)]),
             db.vendite.create_index("csv_event_key", unique=True, sparse=True),
             db.vendite.create_index("idempotency_key", unique=True, sparse=True),
@@ -616,6 +712,7 @@ async def on_start():
             db.reconciliation_cases.create_index([("stato", 1), ("updated_at", -1)]),
             db.audit_events.create_index([("created_at", -1)]),
             db.audit_events.create_index([("entita", 1), ("entita_id", 1), ("created_at", -1)]),
+            db.audit_events.create_index([("azione", 1), ("idempotency_key", 1)]),
             db.backup_snapshots.create_index("created_at"),
             db.backup_snapshot_items.create_index([("snapshot_id", 1), ("collection", 1)]),
             db.backup_snapshot_items.create_index([("snapshot_id", 1), ("collection", 1), ("position", 1)]),
@@ -1313,10 +1410,12 @@ sales = create_sales_router(
     request_operator=_request_operator,
     cash_movement_model=MovimentoCassa,
     create_backup_snapshot=lambda *args, **kwargs: create_backup_snapshot(*args, **kwargs),
-    desktop_device_id=os.environ.get("GESTIONALE_DESKTOP_DEVICE_ID") if _desktop_strict_mode() else None,
+    desktop_device_id=(os.environ.get("GESTIONALE_DESKTOP_DEVICE_ID")
+                       if _desktop_strict_mode() and not _desktop_standalone_mode() else None),
 )
 sales_router = sales["router"]
 list_vendite = sales["list_vendite"]
+totali_vendite = sales["totali_vendite"]
 add_vendita = sales["add_vendita"]
 del_vendita = sales["del_vendita"]
 ultima_vendita_manuale = sales["ultima_vendita_manuale"]
@@ -1354,6 +1453,7 @@ backup = create_backup_router(
     session_kwargs=_session_kwargs,
     run_transactionally=_run_transactionally,
     read_capped=_read_capped,
+    desktop_strict_mode=_desktop_strict_mode,
 )
 backup_router = backup["router"]
 create_backup_snapshot = backup["create_backup_snapshot"]

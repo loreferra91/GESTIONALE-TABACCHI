@@ -50,6 +50,7 @@ def main() -> int:
         "--collect-submodules", "uvicorn",
         "--collect-data", "reportlab",
         "--collect-data", "pdfplumber",
+        "--collect-data", "tzdata",
         "--add-data", f"{ROOT / 'frontend' / 'build'}:frontend/build",
         "--distpath", str(ROOT / "desktop-app" / ".pyinstaller-dist"),
         "--workpath", str(ROOT / "desktop-app" / ".pyinstaller-build"),

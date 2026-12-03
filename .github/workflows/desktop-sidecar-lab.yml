@@ -62,6 +62,9 @@ jobs:
         with:
           workspaces: 'desktop-app/src-tauri -> target'
 
+      - name: Test desktop launcher lifecycle
+        run: node --test desktop-app/ui/app.test.cjs
+
       - name: Build original React application
         working-directory: frontend
         run: |
@@ -71,8 +74,8 @@ jobs:
       - name: Install Python backend, native keychain and PyInstaller
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r backend/requirements-prod.txt
-          python -m pip install "keyring==25.6.0" "pyinstaller==6.16.0"
+          python -m pip install -r desktop_runtime/requirements-desktop.txt
+          python -m pip install "pyinstaller==6.16.0"
 
       - name: Freeze backend and validate sidecar assets (no DB/network)
         run: python desktop-app/scripts/build_sidecar.py --target ${{ matrix.target }}
@@ -90,6 +93,54 @@ jobs:
         working-directory: desktop-app
         run: npm run tauri -- build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }} --config src-tauri/tauri.sidecar.conf.json
 
+      - name: Verify signed macOS bundle can start the embedded Python runtime
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          dmgs=(desktop-app/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg)
+          test "${#dmgs[@]}" -eq 1
+          mountpoint="$RUNNER_TEMP/desktop-sidecar-mount"
+          mkdir -p "$mountpoint"
+          for attempt in 1 2 3; do
+            if hdiutil attach "${dmgs[0]}" -nobrowse -readonly -mountpoint "$mountpoint"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep 2
+          done
+          trap 'hdiutil detach "$mountpoint"' EXIT
+          apps=("$mountpoint"/*.app)
+          test "${#apps[@]}" -eq 1
+          "${apps[0]}/Contents/MacOS/gestionale-runtime" --self-test
+
+      - name: Verify installed Windows launcher and embedded Python runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Get-ChildItem "desktop-app/src-tauri/target/${{ matrix.target }}/release/bundle/nsis" -Filter '*-setup.exe' | Select-Object -First 1
+          if (-not $setup) { throw 'Windows installer missing' }
+          $install = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installer exit code: $($install.ExitCode)" }
+          $directory = Join-Path $env:LOCALAPPDATA 'Gestionale Tabacchi Runtime Lab'
+          $runtime = Join-Path $directory 'gestionale-runtime.exe'
+          $launcher = Join-Path $directory 'gestionale_tabacchi_desktop_preview.exe'
+          if (-not (Test-Path $runtime) -or -not (Test-Path $launcher)) {
+            throw 'Installed launcher or backend missing'
+          }
+          & $runtime --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Installed backend self-test failed' }
+          $app = Start-Process -FilePath $launcher -PassThru
+          try {
+            Start-Sleep -Seconds 8
+            $app.Refresh()
+            if ($app.HasExited) { throw "Launcher exited: $($app.ExitCode)" }
+          } finally {
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+          }
+
       - name: Archive unsigned lab installers
         uses: actions/upload-artifact@v4
         with:
@@ -98,4 +149,4 @@ jobs:
             desktop-app/src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe
             desktop-app/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
