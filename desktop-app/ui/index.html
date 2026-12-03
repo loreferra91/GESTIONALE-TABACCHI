@@ -18,14 +18,14 @@
       <div class="controls"><button type="button" id="online">Apri il gestionale online</button></div>
     </section>
     <section class="panel">
-      <p class="kicker">Diagnostica locale</p>
-      <h2>Collegamento al gestionale</h2>
-      <p>Al primo avvio crea un database locale autenticato. Serve MongoDB Community Server installato sul computer. Il servizio resta sul tuo computer, all'indirizzo <code>127.0.0.1:18085</code>.</p>
-      <div class="status" id="status" role="status" aria-live="polite"><span class="dot" id="dot"></span><span id="message">Premi «Verifica servizio» per iniziare.</span></div>
+      <p class="kicker">Copia offline</p>
+      <h2>Lavora sul computer</h2>
+      <p>All'apertura avvio il database locale autenticato. Serve MongoDB Community Server installato sul computer. Il servizio resta sul tuo computer, all'indirizzo <code>127.0.0.1:18085</code>.</p>
+      <div class="status" id="status" role="status" aria-live="polite"><span class="dot" id="dot"></span><span id="message">Avvio della copia locale in corso…</span></div>
       <div class="controls">
-        <button type="button" id="start">Avvia gestionale locale</button>
-        <button type="button" class="secondary" id="stop" disabled>Arresta backend integrato</button>
-        <button type="button" id="check" class="secondary">Verifica servizio</button>
+        <button type="button" id="start" disabled>Riprova avvio locale</button>
+        <button type="button" class="secondary" id="stop" disabled>Arresta copia locale</button>
+        <button type="button" id="check" class="secondary">Aggiorna stato</button>
         <button type="button" class="secondary" id="open" disabled>Apri il gestionale locale</button>
         <button type="button" class="secondary" id="login" disabled>Mostra accesso locale</button>
       </div>
@@ -38,7 +38,7 @@
       <p>La modalità offline è una copia indipendente: puoi leggere e modificare i dati locali. Le modifiche non vengono trasferite al gestionale online. Importare un nuovo backup online sostituisce le modifiche locali precedenti.</p>
       <p>Installa MongoDB Community Server se il primo avvio segnala che manca. Le funzioni che scaricano dati da servizi esterni richiedono comunque Internet.</p>
     </section>
-    <footer>Versione 0.1.0-preview.1 · Online: dati del servizio esistente · Offline: copia locale da backup, senza sincronizzazione</footer>
+    <footer>Versione 0.1.1-preview.1 · Online: dati del servizio esistente · Offline: copia locale da backup, senza sincronizzazione</footer>
   </main>
 </body>
 </html>

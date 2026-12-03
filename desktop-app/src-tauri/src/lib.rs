@@ -136,6 +136,7 @@ pub fn run() {
             open_online_gestionale,
             sidecar::start_experimental_runtime,
             sidecar::stop_experimental_runtime,
+            sidecar::local_runtime_running,
             sidecar::show_local_login,
             sidecar::open_owned_local_backend
         ])

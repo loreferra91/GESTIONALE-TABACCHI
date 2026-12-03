@@ -1,4 +1,4 @@
-/* Intentional diagnostic-only UI. The Rust layer has a fixed loopback target. */
+/* The offline runtime belongs to this launcher; the remote window gets no commands. */
 const check = document.getElementById("check");
 const open = document.getElementById("open");
 const start = document.getElementById("start");
@@ -9,11 +9,24 @@ const credentials = document.getElementById("credentials");
 const status = document.getElementById("status");
 const message = document.getElementById("message");
 
-function render(ready, detail) {
+let monitorTimer = null;
+let checkInFlight = false;
+let launchStartedAt = 0;
+let stopping = false;
+let startedOnce = false;
+
+function showStatus(kind, detail) {
   status.classList.remove("ok", "bad");
-  status.classList.add(ready ? "ok" : "bad");
-  open.disabled = !ready;
+  if (kind === "ok" || kind === "bad") status.classList.add(kind);
   message.textContent = detail;
+}
+
+function setControls(running, ready) {
+  start.disabled = running;
+  stop.disabled = !running;
+  open.disabled = !running || !ready;
+  login.disabled = !running || !ready;
+  if (!running) credentials.hidden = true;
 }
 
 async function invoke(cmd) {
@@ -24,65 +37,102 @@ async function invoke(cmd) {
   return api.invoke(cmd);
 }
 
+async function refreshRuntime() {
+  if (checkInFlight) return;
+  checkInFlight = true;
+  try {
+    const running = await invoke("local_runtime_running");
+    const result = await invoke("probe_local_backend");
+    const ready = running && result.ready === true;
+    setControls(running, ready);
+
+    if (ready) {
+      showStatus("ok", "Copia offline pronta sul tuo computer. Apri il gestionale locale per lavorare.");
+    } else if (running && stopping) {
+      showStatus("pending", "Arresto della copia locale in corso…");
+    } else if (running) {
+      const waitingForKeychain = Date.now() - launchStartedAt > 6000;
+      showStatus("pending", waitingForKeychain
+        ? "Avvio in corso. Se macOS chiede l'accesso al Portachiavi, premi «Consenti» e attendi."
+        : "Avvio del database e del gestionale locale in corso…");
+    } else {
+      showStatus(startedOnce && !stopping ? "bad" : "pending",
+        startedOnce && !stopping
+          ? "Il backend locale si è arrestato. Controlla MongoDB e riprova l'avvio."
+          : "Copia offline arrestata. Premi «Riprova avvio locale» per riaprirla.");
+      stopping = false;
+      if (monitorTimer) {
+        clearInterval(monitorTimer);
+        monitorTimer = null;
+      }
+    }
+  } catch (err) {
+    setControls(false, false);
+    showStatus("bad", String(err));
+  } finally {
+    checkInFlight = false;
+  }
+}
+
+function monitorRuntime() {
+  if (!monitorTimer) monitorTimer = setInterval(refreshRuntime, 1200);
+}
+
+async function startRuntime() {
+  start.disabled = true;
+  launchStartedAt = Date.now();
+  stopping = false;
+  showStatus("pending", "Avvio della copia locale in corso…");
+  try {
+    if (!(await invoke("local_runtime_running"))) {
+      await invoke("start_experimental_runtime");
+    }
+    startedOnce = true;
+    monitorRuntime();
+    await refreshRuntime();
+  } catch (err) {
+    setControls(false, false);
+    showStatus("bad", `${String(err)} Verifica che MongoDB Community Server sia installato.`);
+  }
+}
+
 online.addEventListener("click", async () => {
   online.disabled = true;
   try {
     await invoke("open_online_gestionale");
   } catch (err) {
-    render(false, String(err));
+    showStatus("bad", String(err));
   } finally {
     online.disabled = false;
   }
 });
 
-check.addEventListener("click", async () => {
-  check.disabled = true;
-  try {
-    const result = await invoke("probe_local_backend");
-    render(result.ready === true, result.detail);
-  } catch (err) {
-    render(false, String(err));
-  } finally {
-    check.disabled = false;
-  }
-});
+check.addEventListener("click", refreshRuntime);
+start.addEventListener("click", startRuntime);
 
 open.addEventListener("click", async () => {
   open.disabled = true;
   try {
     await invoke("open_owned_local_backend");
-    // A later check re-verifies the backend if the process has exited.
-    render(true, "Finestra locale aperta. Inserisci le credenziali mostrate da «Mostra accesso locale».");
+    showStatus("ok", "Finestra locale aperta. Inserisci le credenziali mostrate da «Mostra accesso locale».");
   } catch (err) {
-    render(false, String(err));
-  }
-});
-
-start.addEventListener("click", async () => {
-  start.disabled = true;
-  try {
-    const detail = await invoke("start_experimental_runtime");
-    stop.disabled = false;
-    login.disabled = false;
-    render(false, detail + " Premi «Verifica servizio» quando il database è pronto.");
-  } catch (err) {
-    render(false, String(err));
-    start.disabled = false;
+    showStatus("bad", String(err));
+  } finally {
+    await refreshRuntime();
   }
 });
 
 stop.addEventListener("click", async () => {
   stop.disabled = true;
+  stopping = true;
   try {
-    const detail = await invoke("stop_experimental_runtime");
-    render(false, detail);
+    await invoke("stop_experimental_runtime");
+    showStatus("pending", "Arresto della copia locale in corso…");
+    monitorRuntime();
   } catch (err) {
-    render(false, String(err));
-  } finally {
-    start.disabled = false;
-    login.disabled = true;
-    credentials.hidden = true;
-    open.disabled = true;
+    stopping = false;
+    showStatus("bad", String(err));
+    await refreshRuntime();
   }
 });
 
@@ -94,8 +144,10 @@ login.addEventListener("click", async () => {
     credentials.textContent = `Utente: ${value.slice(0, separator)} · Password: ${value.slice(separator + 1)}`;
     credentials.hidden = false;
   } catch (err) {
-    render(false, String(err));
+    showStatus("bad", String(err));
   } finally {
-    login.disabled = false;
+    await refreshRuntime();
   }
 });
+
+startRuntime();

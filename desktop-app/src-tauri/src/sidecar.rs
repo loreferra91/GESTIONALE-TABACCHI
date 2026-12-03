@@ -23,6 +23,15 @@ pub fn owned_running(state: &RuntimeState) -> Result<bool, String> {
 }
 
 #[tauri::command]
+pub fn local_runtime_running(
+    window: WebviewWindow,
+    state: State<'_, RuntimeState>,
+) -> Result<bool, String> {
+    require_main(&window)?;
+    owned_running(&state)
+}
+
+#[tauri::command]
 pub async fn show_local_login(
     window: WebviewWindow,
     app: AppHandle,

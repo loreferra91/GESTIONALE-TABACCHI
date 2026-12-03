@@ -62,6 +62,9 @@ jobs:
         with:
           workspaces: 'desktop-app/src-tauri -> target'
 
+      - name: Test desktop launcher lifecycle
+        run: node --test desktop-app/ui/app.test.cjs
+
       - name: Build original React application
         working-directory: frontend
         run: |
