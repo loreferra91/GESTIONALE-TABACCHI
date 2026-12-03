@@ -7,6 +7,7 @@ import GlobalSearch from "./GlobalSearch";
 export default function Layout({ children, title, subtitle, actions, statusMode = "full", workspace = false }) {
   const location = useLocation();
   const navigate = useNavigate();
+  const desktopLocal = window.location.hostname === "127.0.0.1" && window.location.port === "18085";
 
   const goBack = () => {
     if (location.key === "default") {
@@ -43,6 +44,7 @@ export default function Layout({ children, title, subtitle, actions, statusMode 
       </header>
       <main className="pt-16 md:ml-[272px] lg:pt-[84px]">
         <div className={`animate-fade-in-up p-4 md:p-6 ${workspace ? "lg:px-[30px] lg:py-5" : "lg:p-8"}`}>
+          {desktopLocal && <div role="status" className="mb-4 rounded-md border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-bold text-amber-950">Copia offline locale · le modifiche restano su questo computer</div>}
           <div className="lg:hidden mb-4"><GlobalSearch /></div>
           {statusMode !== "hidden" ? <DataStatusBar compact={statusMode === "compact"} /> : null}
           {children}
