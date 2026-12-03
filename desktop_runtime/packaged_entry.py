@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import threading
 
 DB_PORT = 27028
 API_PORT = 18085
@@ -119,7 +120,7 @@ def prepare_http_auth(device_id: str) -> tuple[str, str]:
     return "desktop", password
 
 
-def run_service() -> int:
+def run_service(*, control_stdin: bool = False) -> int:
     from .local_mongo import app_data_dir, loopback_port_available
     from .run_local import device_identity
 
@@ -153,12 +154,24 @@ def run_service() -> int:
         config = uvicorn.Config(app, host="127.0.0.1", port=API_PORT,
                                 log_level="warning", access_log=False)
         server = uvicorn.Server(config)
+        if control_stdin:
+            threading.Thread(target=watch_shutdown, args=(server,), daemon=True).start()
         server.run()
         return 0 if server.started else 1
     finally:
         if mongo_process is not None:
             from .local_mongo import stop_owned_process
             stop_owned_process(mongo_process)
+
+
+def watch_shutdown(server) -> None:
+    """Stop gracefully when the owning Tauri process requests shutdown/exits."""
+    try:
+        line = sys.stdin.readline()
+    except OSError:
+        line = ""
+    if line == "shutdown\n" or line == "":
+        server.should_exit = True
 
 
 def show_login() -> int:
@@ -178,7 +191,10 @@ def main(argv: list[str] | None = None) -> int:
     choice.add_argument("--self-test", action="store_true")
     choice.add_argument("--serve", action="store_true")
     choice.add_argument("--show-login", action="store_true")
+    parser.add_argument("--control-stdin", action="store_true")
     args = parser.parse_args(argv)
+    if args.control_stdin and not args.serve:
+        parser.error("--control-stdin requires --serve")
     try:
         if args.self_test:
             preflight_assets(bundle_root())
@@ -186,7 +202,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.show_login:
             return show_login()
-        return run_service()
+        return run_service(control_stdin=args.control_stdin)
     except Exception as exc:
         # Never log mongo URI, OS keychain credentials, or exception payload.
         print(f"Sidecar startup blocked ({type(exc).__name__}). Check local secure preflight.",

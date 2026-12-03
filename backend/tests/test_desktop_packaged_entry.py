@@ -1,6 +1,8 @@
 """No Mongo/network needed: packaged entry must fail closed."""
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
+import io
 
 import pytest
 
@@ -32,6 +34,13 @@ def test_bad_args_never_start_backend():
         with pytest.raises(SystemExit):
             entry.main([])
         serve.assert_not_called()
+
+
+def test_stdin_shutdown_requests_graceful_server_exit(monkeypatch):
+    server = SimpleNamespace(should_exit=False)
+    monkeypatch.setattr(entry.sys, "stdin", io.StringIO("shutdown\n"))
+    entry.watch_shutdown(server)
+    assert server.should_exit is True
 
 
 def test_secure_mongo_requires_preprovisioned_data_dir(tmp_path):

@@ -63,7 +63,7 @@ pub fn start_experimental_runtime(
     // never search for a system python.exe or launch an untrusted executable.
     let binary = app.shell().sidecar("gestionale-runtime")
         .map_err(|_| "Questa build non contiene il sidecar FastAPI.".to_string())?;
-    let (mut rx, child) = binary.args(["--serve"]).spawn()
+    let (mut rx, child) = binary.args(["--serve", "--control-stdin"]).spawn()
         .map_err(|_| "Non è stato possibile eseguire il sidecar confezionato.".to_string())?;
     *guard = Some(child);
     drop(guard);
@@ -89,10 +89,10 @@ pub fn stop_experimental_runtime(
 ) -> Result<String, String> {
     require_main(&window)?;
     let mut guard = state.child.lock().map_err(|_| "Stato del backend non accessibile.".to_string())?;
-    let child = guard.take()
+    let child = guard.as_mut()
         .ok_or_else(|| "Non esiste un sidecar di questa applicazione da arrestare.".to_string())?;
-    child.kill().map_err(|_| "Non è stato possibile terminare il backend.".to_string())?;
-    Ok("Sidecar arrestato; il database MongoDB esterno non è stato fermato.".into())
+    child.write(b"shutdown\n").map_err(|_| "Non è stato possibile arrestare il backend.".to_string())?;
+    Ok("Arresto del gestionale locale richiesto.".into())
 }
 
 #[tauri::command]
@@ -112,8 +112,8 @@ pub fn stop_on_main_close(window: &Window, event: &tauri::WindowEvent) {
     if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
         if let Some(state) = window.app_handle().try_state::<RuntimeState>() {
             if let Ok(mut guard) = state.child.lock() {
-                if let Some(child) = guard.take() {
-                    let _ = child.kill();
+                if let Some(child) = guard.as_mut() {
+                    let _ = child.write(b"shutdown\n");
                 }
             }
         }

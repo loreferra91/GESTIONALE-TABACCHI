@@ -33,8 +33,8 @@ window: `start_experimental_runtime`, `stop_experimental_runtime`,
 sidecar with the fixed `--serve` argument. No arbitrary process path, URL
 or injected environment arguments are accepted. If the diagnostic-only build
 contains no sidecar, the start command returns a safe error. The Rust plugin
-manages the child process and kills only that child when the main window
-closes. The sidecar owns MongoDB when it starts a new process.
+manages the child process and requests graceful shutdown over stdin when the
+main window closes. The sidecar owns MongoDB when it starts a new process.
 
 The optional Tauri config `src-tauri/tauri.sidecar.conf.json` adds
 `bundle.externalBin = ["binaries/gestionale-runtime"]`. Standard diagnostic

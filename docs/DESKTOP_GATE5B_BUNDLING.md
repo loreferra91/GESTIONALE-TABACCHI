@@ -29,7 +29,8 @@ are provided.
 The diagnostic screen offers an explicit **Avvia gestionale locale**
 button. Rust uses the Tauri shell plugin internally, with a fixed sidecar
 name and fixed `--serve` argument; arbitrary process invocation is forbidden.
-Closing the main window terminates the Python child process.
+Closing the main window sends a graceful shutdown request to the Python
+sidecar over its private stdin pipe.
 
 For `--serve` to work, MongoDB Community Server must be installed locally.
 On a new profile, the sidecar creates an authenticated local replica set and
@@ -38,9 +39,9 @@ accepted only after authenticated replica validation. Legacy unauthenticated
 data is blocked pending explicit migration. The backend binds to
 `127.0.0.1:18085` and enables the strict offline-write guard.
 
-The GUI can reveal the separate HTTP credential on user request. A forced
-termination can leave the authenticated MongoDB process running; a subsequent
-launch validates and reuses it.
+The GUI can reveal the separate HTTP credential on user request. Normal
+shutdown stops a MongoDB process started by that sidecar. A forced
+termination can leave it running; a subsequent launch validates and reuses it.
 
 ## Build verification != runtime certification
 
