@@ -6,6 +6,11 @@ on:
     paths:
       - '.github/workflows/desktop-online-windows-smoke.yml'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: GitHub release tag to install and launch
+        required: false
+        default: desktop-online-v1.0.0-beta.1
 
 permissions:
   contents: read
@@ -19,8 +24,9 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || 'desktop-online-v1.0.0-beta.1' }}
         run: |
-          gh release download desktop-online-v1.0.0-beta.1 `
+          gh release download $env:RELEASE_TAG `
             --repo loreferra91/GESTIONALE-TABACCHI `
             --pattern '*Windows-x64.exe' `
             --dir $env:RUNNER_TEMP
@@ -29,9 +35,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $setup = Join-Path $env:RUNNER_TEMP 'Gestionale-Tabacchi-Online-1.0.0-Windows-x64.exe'
-          if (-not (Test-Path $setup)) { throw 'Windows installer was not downloaded' }
-          $install = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+          $setup = Get-ChildItem $env:RUNNER_TEMP -Filter '*Windows-x64.exe' | Select-Object -First 1
+          if (-not $setup) { throw 'Windows installer was not downloaded' }
+          $install = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw "Installer exit code: $($install.ExitCode)" }
           $exe = Join-Path $env:LOCALAPPDATA 'Gestionale Tabacchi Online\gestionale_tabacchi_online.exe'
           if (-not (Test-Path $exe)) { throw 'Installed desktop executable is missing' }
