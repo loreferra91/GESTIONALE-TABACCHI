@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "gestionale-online-launcher",
+  "description": "Allow core window functions only in the bundled launcher, never the remote website",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
