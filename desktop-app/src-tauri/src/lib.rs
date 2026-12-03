@@ -1,5 +1,4 @@
-//! Non-operational preview. The only target is a fixed loopback service.
-//! No process spawning, no MongoDB, no cloud access, no arbitrary URL navigation.
+//! The only webview target is the fixed local FastAPI service.
 use serde::Serialize;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -120,9 +119,9 @@ pub fn run() {
         .on_window_event(sidecar::stop_on_main_close)
         .invoke_handler(tauri::generate_handler![
             probe_local_backend,
-            open_local_backend,
             sidecar::start_experimental_runtime,
             sidecar::stop_experimental_runtime,
+            sidecar::show_local_login,
             sidecar::open_owned_local_backend
         ])
         .run(tauri::generate_context!())

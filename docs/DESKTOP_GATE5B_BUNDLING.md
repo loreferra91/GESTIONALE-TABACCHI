@@ -20,28 +20,30 @@ are provided.
 
 ## Runtime behavior
 
-The diagnostic screen offers an explicit **Avvia backend integrato (lab)**
+The diagnostic screen offers an explicit **Avvia gestionale locale**
 button. Rust uses the Tauri shell plugin internally, with a fixed sidecar
 name and fixed `--serve` argument; arbitrary process invocation is forbidden.
-Closing the main window terminates only the Python child process. No
-MongoDB process is created or killed.
+Closing the main window terminates the Python child process.
 
-For `--serve` to work, you must independently set up the Gate 4B
-authenticated MongoDB preview on the target PC, leave it running on loopback
-port 27028, and have the native OS keychain credentials provisioned.
-The backend binds only to `127.0.0.1:18085` and enables the strict
-offline-write guard.
+For `--serve` to work, MongoDB Community Server must be installed locally.
+On a new profile, the sidecar creates an authenticated local replica set and
+stores credentials in the native OS keychain. An already running server is
+accepted only after authenticated replica validation. Legacy unauthenticated
+data is blocked pending explicit migration. The backend binds to
+`127.0.0.1:18085` and enables the strict offline-write guard.
 
-This step removes a manual Python command from the workflow **only if**
-the authenticated database prerequisites are already satisfied. There
-is no self-contained database or automatic secure provisioning yet.
+The GUI can reveal the separate HTTP credential on user request. A forced
+termination can leave the authenticated MongoDB process running; a subsequent
+launch validates and reuses it.
 
 ## Build verification != runtime certification
 
 The CI proves a frozen binary can locate the React build and backend module
-without opening the database. It does not certify live authenticated MongoDB
-startup inside the installer, account prompts, crash isolation on macOS/Windows,
+without opening the database. It does not certify account prompts or crash
+isolation on macOS/Windows,
 data backups, webview ownership binding or full hybrid synchronization.
+An isolated native Apple Silicon smoke check passed local MongoDB and FastAPI
+startup on 2026-12-03. Windows and Intel runtime QA remain.
 
 PyInstaller must run on the native CPU architecture for Apple Silicon and
 Intel macOS. Do not copy an Intel frozen executable into an ARM bundle.

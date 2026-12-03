@@ -98,4 +98,4 @@ jobs:
             desktop-app/src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe
             desktop-app/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30

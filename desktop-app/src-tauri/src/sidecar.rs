@@ -23,6 +23,32 @@ pub fn owned_running(state: &RuntimeState) -> Result<bool, String> {
 }
 
 #[tauri::command]
+pub async fn show_local_login(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, RuntimeState>,
+) -> Result<String, String> {
+    require_main(&window)?;
+    if !owned_running(&state)? {
+        return Err("Avvia prima il backend locale.".into());
+    }
+    let output = app.shell().sidecar("gestionale-runtime")
+        .map_err(|_| "Questa build non contiene il backend.".to_string())?
+        .args(["--show-login"]).output().await
+        .map_err(|_| "Credenziali locali non disponibili.".to_string())?;
+    if !output.status.success() {
+        return Err("Credenziali locali non disponibili.".into());
+    }
+    let login = String::from_utf8(output.stdout)
+        .map_err(|_| "Credenziali locali non valide.".to_string())?;
+    let login = login.trim_end();
+    if !login.starts_with("desktop:") || login.len() > 256 || login.len() < 45 {
+        return Err("Credenziali locali non valide.".into());
+    }
+    Ok(login.to_string())
+}
+
+#[tauri::command]
 pub fn start_experimental_runtime(
     window: WebviewWindow,
     app: AppHandle,

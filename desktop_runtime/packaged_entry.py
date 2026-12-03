@@ -1,8 +1,7 @@
-"""Gate 5B: bundled FastAPI runtime, gated to an EXISTING authenticated Mongo.
+"""Local FastAPI runtime with guarded first-boot MongoDB provisioning.
 
-This entry NEVER starts mongod, migrates data or contacts Atlas. It is an
-experimental process managed by the Tauri shell. A native credential store and
-a separately provisioned local secure replica set are prerequisites.
+Only a native, loopback-bound MongoDB is used. Existing legacy data is never
+migrated or reset, and this entry never contacts Atlas.
 """
 from __future__ import annotations
 
@@ -10,6 +9,7 @@ import argparse
 import importlib.util
 import os
 from pathlib import Path
+import shutil
 import sys
 
 DB_PORT = 27028
@@ -66,6 +66,43 @@ def prepare_existing_secure_mongo(root: Path, device_id: str) -> str:
     return uri
 
 
+def prepare_local_mongo(root: Path, device_id: str):
+    """Start a new secure local database or verify an already running one.
+
+    The Mongo process can survive a force-quit of the UI. On the next launch
+    we attach only after verifying the native keychain credential and replica.
+    """
+    from .local_mongo import loopback_port_available
+    if not loopback_port_available(DB_PORT):
+        return prepare_existing_secure_mongo(root, device_id), None
+    if (root / "mongo-data").exists():
+        raise SidecarPreflightError("Legacy desktop data requires explicit migration")
+    mongod = find_mongod()
+    if not mongod:
+        raise SidecarPreflightError("MongoDB Community Server is not installed")
+    from .secure_runtime import start_secure_owned_mongo
+    process, uri = start_secure_owned_mongo(mongod, DB_PORT, root, device_id)
+    return uri, process
+
+
+def find_mongod() -> str | None:
+    """Find an installed native server even when GUI apps have a short PATH."""
+    found = shutil.which("mongod")
+    if found:
+        return found
+    if sys.platform == "darwin":
+        candidates = [Path("/opt/homebrew/bin/mongod"), Path("/usr/local/bin/mongod")]
+    elif sys.platform == "win32":
+        candidates = []
+        for variable in ("ProgramFiles", "ProgramW6432"):
+            base = os.environ.get(variable)
+            if base:
+                candidates.extend(sorted((Path(base) / "MongoDB" / "Server").glob("*/bin/mongod.exe"), reverse=True))
+    else:
+        candidates = [Path("/usr/bin/mongod"), Path("/usr/local/bin/mongod")]
+    return next((str(path) for path in candidates if path.is_file()), None)
+
+
 def prepare_http_auth(device_id: str) -> tuple[str, str]:
     from .secure_runtime import _native_store
     import secrets
@@ -89,33 +126,50 @@ def run_service() -> int:
     # Do not trust an inherited data-directory override or remote DB settings.
     os.environ.pop("GESTIONALE_DESKTOP_DATA_DIR", None)
     root = app_data_dir()
-    if root.is_symlink() or not root.is_dir():
-        raise SidecarPreflightError("Existing desktop user data directory required")
+    if root.is_symlink() or (root.exists() and not root.is_dir()):
+        raise SidecarPreflightError("Invalid desktop user data directory")
     if not loopback_port_available(API_PORT):
         raise SidecarPreflightError("FastAPI port already occupied; refusing to attach")
     preflight_assets(bundle_root())
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
     device = device_identity(root)
-    mongo_uri = prepare_existing_secure_mongo(root, device)
-    http_user, http_password = prepare_http_auth(device)
-    os.environ.update({
-        "MONGO_URL": mongo_uri, "DB_NAME": DB_NAME,
-        "ENVIRONMENT": "local",
-        "GESTIONALE_DESKTOP_STRICT_MODE": "1",
-        "GESTIONALE_DESKTOP_DEVICE_ID": device,
-        "APP_USERNAME": http_user, "APP_PASSWORD": http_password,
-        "AGENT_INTEGRATION_ENABLED": "false",
-        "ENABLE_LEGACY_EXCEL_IMPORT": "false",
-        "AUTO_ORDER_3_1_ENABLED": "0",
-        "CORS_ORIGINS": f"http://127.0.0.1:{API_PORT}",
-    })
-    # Import *after* all fail-closed config is set.
-    from backend.server import app
-    import uvicorn
-    config = uvicorn.Config(app, host="127.0.0.1", port=API_PORT,
-                            log_level="warning", access_log=False)
-    server = uvicorn.Server(config)
-    server.run()
-    return 0 if server.started else 1
+    mongo_uri, mongo_process = prepare_local_mongo(root, device)
+    try:
+        http_user, http_password = prepare_http_auth(device)
+        os.environ.update({
+            "MONGO_URL": mongo_uri, "DB_NAME": DB_NAME,
+            "ENVIRONMENT": "local",
+            "GESTIONALE_DESKTOP_STRICT_MODE": "1",
+            "GESTIONALE_DESKTOP_DEVICE_ID": device,
+            "APP_USERNAME": http_user, "APP_PASSWORD": http_password,
+            "AGENT_INTEGRATION_ENABLED": "false",
+            "ENABLE_LEGACY_EXCEL_IMPORT": "false",
+            "AUTO_ORDER_3_1_ENABLED": "0",
+            "CORS_ORIGINS": f"http://127.0.0.1:{API_PORT}",
+        })
+        # Import *after* all fail-closed config is set.
+        from backend.server import app
+        import uvicorn
+        config = uvicorn.Config(app, host="127.0.0.1", port=API_PORT,
+                                log_level="warning", access_log=False)
+        server = uvicorn.Server(config)
+        server.run()
+        return 0 if server.started else 1
+    finally:
+        if mongo_process is not None:
+            from .local_mongo import stop_owned_process
+            stop_owned_process(mongo_process)
+
+
+def show_login() -> int:
+    from .local_mongo import app_data_dir
+    from .run_local import device_identity
+    root = app_data_dir()
+    if root.is_symlink() or not (root / "device.id").is_file():
+        raise SidecarPreflightError("Desktop has not been initialized")
+    username, password = prepare_http_auth(device_identity(root))
+    print(f"{username}:{password}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -123,12 +177,15 @@ def main(argv: list[str] | None = None) -> int:
     choice = parser.add_mutually_exclusive_group(required=True)
     choice.add_argument("--self-test", action="store_true")
     choice.add_argument("--serve", action="store_true")
+    choice.add_argument("--show-login", action="store_true")
     args = parser.parse_args(argv)
     try:
         if args.self_test:
             preflight_assets(bundle_root())
             print("DESKTOP SIDECAR ASSETS PASS — no network, no DB access")
             return 0
+        if args.show_login:
+            return show_login()
         return run_service()
     except Exception as exc:
         # Never log mongo URI, OS keychain credentials, or exception payload.

@@ -3,7 +3,8 @@ const check = document.getElementById("check");
 const open = document.getElementById("open");
 const start = document.getElementById("start");
 const stop = document.getElementById("stop");
-let managed = false;
+const login = document.getElementById("login");
+const credentials = document.getElementById("credentials");
 const status = document.getElementById("status");
 const message = document.getElementById("message");
 
@@ -37,7 +38,7 @@ check.addEventListener("click", async () => {
 open.addEventListener("click", async () => {
   open.disabled = true;
   try {
-    await invoke(managed ? "open_owned_local_backend" : "open_local_backend");
+    await invoke("open_owned_local_backend");
     // A later check re-verifies the backend if the process has exited.
     render(true, "Finestra locale aperta. I dati restano nel runtime avviato esternamente.");
   } catch (err) {
@@ -49,11 +50,10 @@ start.addEventListener("click", async () => {
   start.disabled = true;
   try {
     const detail = await invoke("start_experimental_runtime");
-    managed = true;
     stop.disabled = false;
+    login.disabled = false;
     render(false, detail + " Premi «Verifica servizio» quando il database è pronto.");
   } catch (err) {
-    managed = false;
     render(false, String(err));
     start.disabled = false;
   }
@@ -67,8 +67,23 @@ stop.addEventListener("click", async () => {
   } catch (err) {
     render(false, String(err));
   } finally {
-    managed = false;
     start.disabled = false;
+    login.disabled = true;
+    credentials.hidden = true;
     open.disabled = true;
+  }
+});
+
+login.addEventListener("click", async () => {
+  login.disabled = true;
+  try {
+    const value = await invoke("show_local_login");
+    const separator = value.indexOf(":");
+    credentials.textContent = `Utente: ${value.slice(0, separator)} · Password: ${value.slice(separator + 1)}`;
+    credentials.hidden = false;
+  } catch (err) {
+    render(false, String(err));
+  } finally {
+    login.disabled = false;
   }
 });

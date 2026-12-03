@@ -1,14 +1,14 @@
 # Gate 5B — experimental bundled FastAPI sidecar (fail-closed)
 
-**Not yet the finished self-contained desktop product.** This stage packages the existing FastAPI backend and compiled React interface as a Python executable for Tauri to launch on demand. MongoDB remains a separate, already authenticated service managed outside the app. Nothing connects to Atlas.
+**Still a limited offline preview.** This stage packages FastAPI and the React interface as a Python executable for Tauri to launch on demand. MongoDB Community Server must be installed separately. The sidecar provisions a new authenticated local profile and starts MongoDB, or verifies an existing authenticated process. Nothing connects to Atlas.
 
 ## Security gates
 
 The `--serve` path:
 1. Requires the React production build and importable backend packaged in the frozen binary.
-2. Ignores any inherited desktop data-directory override, requires an existing OS-specific user data directory and prevents connecting to an already occupied API port.
-3. Requires the **existing** `secure-mongo-data` profile, a replica set `rsGestionaleDesktopSecure` listening on loopback port 27028 and validated credentials from the native macOS Keychain or Windows Credential Manager. It **never** creates users, starts mongod or migrates an unauthenticated database.
-4. Reads a separate FastAPI Basic Auth credential from the native keychain; does not print it or place it in a file. The user must authenticate separately in the webview.
+2. Ignores any inherited desktop data-directory override, creates a new private OS-specific user data directory if needed, and refuses an occupied API port.
+3. Starts a new `rsGestionaleDesktopSecure` profile on loopback port 27028 with credentials stored in native macOS Keychain or Windows Credential Manager. For an occupied database port, it verifies the saved credentials and expected replica. It never migrates an unauthenticated database.
+4. Reads a separate FastAPI Basic Auth credential from the native keychain. The GUI reveals it only on an explicit click; the user authenticates in the webview.
 5. Forces desktop strict mode and disables non-instrumented write routes, agent integration, Excel imports and Auto-Order 3.1. The cloud sender is not run.
 6. Starts Uvicorn in the sidecar process, not through `sys.executable -m uvicorn`, which would fail inside PyInstaller.
 
@@ -16,22 +16,22 @@ The `--self-test` path validates packaged assets only: no MongoDB, no network an
 
 ## Limitations and release blockers
 
-- **Full offline one-click startup is NOT yet achieved.** Existing authenticated mongod must already be running. The current Gate 4B secure profile is still experimental; real OS QA/backup restore is pending.
-- The Rust Tauri GUI must own the sidecar process and close it when quitting; avoid orphaned database processes by not spawning mongod in this phase.
-- Basic Auth credential enrollment/provisioning UI is not implemented. There is no read-only shadow mode for complete domain operations. Real shop data remain forbidden.
+- **Full self-contained startup is NOT yet achieved.** MongoDB Community Server is a separate prerequisite. The secure profile is still experimental; Windows and Intel runtime QA and backup restore remain pending.
+- The Rust Tauri GUI owns the sidecar process. Normal sidecar shutdown stops MongoDB started during that run; a forced termination can leave it running, and the next launch verifies it before reuse.
+- The GUI shows the local Basic Auth password only after an explicit click. The desktop write guard permits manual shop sales only; other business mutations are blocked. Real shop data remain forbidden.
 - PyInstaller native builds must be validated on each target. PyInstaller binaries cannot simply be cross-compiled from Intel to ARM via the Rust target triple.
 - No installer or code signing claim until GitHub Actions uploads a verified artifact. Do not merge or deploy to Render.
 
 ## Tauri interface integration
 
 The Tauri Rust layer contains three **fixed** commands on the local main
-window: `start_experimental_runtime`, `stop_experimental_runtime`, and
-`open_owned_local_backend`. It invokes only a packaged `gestionale-runtime`
+window: `start_experimental_runtime`, `stop_experimental_runtime`,
+`show_local_login`, and `open_owned_local_backend`. It invokes only a packaged `gestionale-runtime`
 sidecar with the fixed `--serve` argument. No arbitrary process path, URL
 or injected environment arguments are accepted. If the diagnostic-only build
 contains no sidecar, the start command returns a safe error. The Rust plugin
 manages the child process and kills only that child when the main window
-closes; it never starts or kills MongoDB.
+closes. The sidecar owns MongoDB when it starts a new process.
 
 The optional Tauri config `src-tauri/tauri.sidecar.conf.json` adds
 `bundle.externalBin = ["binaries/gestionale-runtime"]`. Standard diagnostic
