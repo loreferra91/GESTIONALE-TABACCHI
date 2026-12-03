@@ -9,6 +9,7 @@ mod sidecar;
 
 const LOCAL_PORT: u16 = 18085;
 const LOCAL_URL: &str = "http://127.0.0.1:18085/";
+const ONLINE_URL: &str = "https://gestionale-tabacchi.onrender.com/";
 const APP_NAME: &str = "God Services Gestionale Tabacchi";
 
 #[derive(Serialize)]
@@ -74,11 +75,6 @@ fn probe_local_backend() -> ProbeResult {
     }
 }
 
-#[tauri::command]
-fn open_local_backend(app: tauri::AppHandle) -> Result<(), String> {
-    open_local_backend_inner(app)
-}
-
 pub(crate) fn open_local_backend_inner(app: tauri::AppHandle) -> Result<(), String> {
     // Repeat immediately before opening. Does not prevent a local port-swap
     // race: do not use this preview on a shared/untrusted OS account.
@@ -95,6 +91,24 @@ pub(crate) fn open_local_backend_inner(app: tauri::AppHandle) -> Result<(), Stri
         .min_inner_size(850.0, 600.0)
         .build()
         .map_err(|_| "Impossibile aprire la finestra del gestionale.".to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn open_online_gestionale(window: tauri::WebviewWindow, app: tauri::AppHandle) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Il comando è riservato alla finestra principale.".into());
+    }
+    if let Some(existing) = app.get_webview_window("online") {
+        return existing.set_focus().map_err(|_| "Impossibile attivare la finestra online.".into());
+    }
+    let url = ONLINE_URL.parse().map_err(|_| "URL online non valido.".to_string())?;
+    WebviewWindowBuilder::new(&app, "online", WebviewUrl::External(url))
+        .title("Gestionale Tabacchi — online")
+        .inner_size(1280.0, 820.0)
+        .min_inner_size(850.0, 600.0)
+        .build()
+        .map_err(|_| "Impossibile aprire il gestionale online.".to_string())?;
     Ok(())
 }
 
@@ -119,6 +133,7 @@ pub fn run() {
         .on_window_event(sidecar::stop_on_main_close)
         .invoke_handler(tauri::generate_handler![
             probe_local_backend,
+            open_online_gestionale,
             sidecar::start_experimental_runtime,
             sidecar::stop_experimental_runtime,
             sidecar::show_local_login,

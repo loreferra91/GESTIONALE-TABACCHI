@@ -1,5 +1,11 @@
 # Gate 5B native Python sidecar installer — laboratory
 
+The main Tauri window also offers **Apri il gestionale online**. This opens
+the existing production Render site at one fixed HTTPS URL in an unprivileged
+webview. It uses the existing online account and complete online feature set;
+no database copy or offline synchronization occurs. The remote window has no
+Tauri capability or access to local sidecar commands.
+
 **This is experimental. It does NOT contain MongoDB or a working cloud-sync
 engine. Never use real tobacco store records.** The original web app on Render,
 the production MongoDB Atlas database and `main` are untouched.

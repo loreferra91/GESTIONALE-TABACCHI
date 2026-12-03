@@ -1,5 +1,8 @@
 # Gate 5B — experimental bundled FastAPI sidecar (fail-closed)
 
+The separate online window uses the existing production website and does not
+start this sidecar or the local database.
+
 **Still a limited offline preview.** This stage packages FastAPI and the React interface as a Python executable for Tauri to launch on demand. MongoDB Community Server must be installed separately. The sidecar provisions a new authenticated local profile and starts MongoDB, or verifies an existing authenticated process. Nothing connects to Atlas.
 
 ## Security gates

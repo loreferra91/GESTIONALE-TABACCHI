@@ -4,6 +4,7 @@ const open = document.getElementById("open");
 const start = document.getElementById("start");
 const stop = document.getElementById("stop");
 const login = document.getElementById("login");
+const online = document.getElementById("online");
 const credentials = document.getElementById("credentials");
 const status = document.getElementById("status");
 const message = document.getElementById("message");
@@ -22,6 +23,17 @@ async function invoke(cmd) {
   }
   return api.invoke(cmd);
 }
+
+online.addEventListener("click", async () => {
+  online.disabled = true;
+  try {
+    await invoke("open_online_gestionale");
+  } catch (err) {
+    render(false, String(err));
+  } finally {
+    online.disabled = false;
+  }
+});
 
 check.addEventListener("click", async () => {
   check.disabled = true;

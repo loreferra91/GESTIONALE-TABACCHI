@@ -9,8 +9,14 @@
 </head>
 <body>
   <main class="frame">
-    <header class="top"><div class="glyph" aria-hidden="true">GT</div><div><p class="eyebrow">GESTIONALE TABACCHI</p><h1>Desktop Preview</h1></div><span class="pill">LABORATORIO</span></header>
-    <div class="notice" role="note"><strong>Versione di prova offline.</strong> Il backend Python è incluso nella build Runtime Lab. MongoDB Community Server va installato separatamente; l'app crea un database locale autenticato al primo avvio. La sincronizzazione cloud non è ancora attiva. Usa solo dati di prova.</div>
+    <header class="top"><div class="glyph" aria-hidden="true">GT</div><div><p class="eyebrow">GESTIONALE TABACCHI</p><h1>App desktop</h1></div><span class="pill">OFFLINE IN PROVA</span></header>
+    <div class="notice" role="note"><strong>Due modalità separate.</strong> Online apre il gestionale in uso e può modificare i dati reali. Offline è ancora in prova: usa solo dati sintetici. Le modifiche locali non si sincronizzano con il servizio online.</div>
+    <section class="panel">
+      <p class="kicker">Gestionale completo</p>
+      <h2>Lavora online</h2>
+      <p>Apri il gestionale già in uso su Render in una finestra desktop. Serve una connessione Internet; l'accesso e i dati sono quelli del servizio online.</p>
+      <div class="controls"><button type="button" id="online">Apri il gestionale online</button></div>
+    </section>
     <section class="panel">
       <p class="kicker">Diagnostica locale</p>
       <h2>Collegamento al gestionale</h2>
@@ -31,7 +37,7 @@
       <p>La modalità offline consente la lettura dei dati locali e le vendite manuali negozio. Le altre modifiche e la sincronizzazione cloud restano disabilitate finché la sicurezza dei dati non è verificata.</p>
       <p>Installa MongoDB Community Server se il primo avvio segnala che manca. Usa solo dati di prova in questa versione.</p>
     </section>
-    <footer>Versione 0.1.0-preview.1 · Nessuna sincronizzazione attiva · Nessuna modifica ai dati</footer>
+    <footer>Versione 0.1.0-preview.1 · Online: dati del servizio esistente · Offline: dati locali di prova, senza sincronizzazione</footer>
   </main>
 </body>
 </html>
