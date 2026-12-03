@@ -1,0 +1,25 @@
+{
+  "productName": "Gestionale Tabacchi Online",
+  "identifier": "it.gestionale.tabacchi.online",
+  "build": {
+    "frontendDist": "../ui-online"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Gestionale Tabacchi Online",
+        "width": 540,
+        "height": 510,
+        "minWidth": 440,
+        "minHeight": 420,
+        "center": true,
+        "resizable": true
+      }
+    ]
+  },
+  "bundle": {
+    "shortDescription": "Accesso desktop al gestionale online",
+    "longDescription": "Apre il servizio Gestionale Tabacchi esistente in una finestra desktop. Richiede Internet."
+  }
+}
