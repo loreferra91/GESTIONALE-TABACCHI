@@ -8,7 +8,7 @@ use tauri::{webview::WebviewWindowBuilder, WebviewUrl};
 mod sidecar;
 
 const LOCAL_PORT: u16 = 18085;
-const LOCAL_URL: &str = "http://127.0.0.1:18085/";
+const LOCAL_URL: &str = "http://127.0.0.1:18085/desktop-login";
 const ONLINE_URL: &str = "https://gestionale-tabacchi.onrender.com/";
 const APP_NAME: &str = "God Services Gestionale Tabacchi";
 

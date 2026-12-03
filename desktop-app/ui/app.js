@@ -52,7 +52,7 @@ open.addEventListener("click", async () => {
   try {
     await invoke("open_owned_local_backend");
     // A later check re-verifies the backend if the process has exited.
-    render(true, "Finestra locale aperta. I dati restano nel runtime avviato esternamente.");
+    render(true, "Finestra locale aperta. Inserisci le credenziali mostrate da «Mostra accesso locale».");
   } catch (err) {
     render(false, String(err));
   }

@@ -11,8 +11,10 @@ locali verso Render.
    FastAPI su `127.0.0.1:18085`.
 2. Nel gestionale online, apri **Parametri → Backup e scarica**. Conserva il file
    JSON in una cartella privata: contiene dati operativi leggibili.
-3. Apri l'app desktop, avvia il gestionale locale, verifica il servizio, mostra
-   l'accesso locale e apri la finestra locale.
+3. Apri l'app desktop, avvia il gestionale locale e verifica il servizio. Scegli
+   **Mostra accesso locale**, apri la finestra locale e inserisci lì le
+   credenziali mostrate dal launcher. La sessione termina quando si arresta il
+   backend locale.
 4. In **Parametri → Importa backup online**, seleziona il JSON e conferma.
    L'importazione valida formato, versione, collezioni, conteggi e checksum;
    accetta fino a 100 MB. Il database locale crea un backup interno prima della
