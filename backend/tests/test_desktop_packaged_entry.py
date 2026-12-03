@@ -1,5 +1,6 @@
 """No Mongo/network needed: packaged entry must fail closed."""
 from pathlib import Path
+import runpy
 from types import SimpleNamespace
 from unittest.mock import patch
 import io
@@ -80,3 +81,12 @@ def test_run_service_fails_before_server_import_without_auth_setup(tmp_path, mon
         with pytest.raises(entry.SidecarPreflightError, match="No secure DB"):
             entry.run_service()
         http_auth.assert_not_called()
+
+
+def test_entry_also_imports_dependencies_when_executed_as_script(monkeypatch):
+    # PyInstaller executes packaged_entry.py as __main__, without a package.
+    script = Path(entry.__file__)
+    namespace = runpy.run_path(str(script))
+    monkeypatch.setattr("desktop_runtime.local_mongo.loopback_port_available", lambda _port: False)
+    with pytest.raises(RuntimeError, match="FastAPI port already occupied"):
+        namespace["run_service"]()

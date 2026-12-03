@@ -63,10 +63,10 @@ def preflight_assets(root: Path, *, import_backend: bool = False) -> dict:
 
 def prepare_existing_secure_mongo(root: Path, device_id: str) -> str:
     """Read existing secrets from native keychain; NEVER create/migrate Mongo."""
-    from .secure_runtime import REPLICA as SECURE_REPLICA
-    from .secure_runtime import _native_store
-    from .mongo_auth import authenticated_uri, verify_authenticated_access
-    from .local_mongo import loopback_port_available
+    from desktop_runtime.secure_runtime import REPLICA as SECURE_REPLICA
+    from desktop_runtime.secure_runtime import _native_store
+    from desktop_runtime.mongo_auth import authenticated_uri, verify_authenticated_access
+    from desktop_runtime.local_mongo import loopback_port_available
 
     if SECURE_REPLICA != REPLICA:
         raise SidecarPreflightError("Replica-set contract mismatch")
@@ -91,7 +91,7 @@ def prepare_local_mongo(root: Path, device_id: str):
     The Mongo process can survive a force-quit of the UI. On the next launch
     we attach only after verifying the native keychain credential and replica.
     """
-    from .local_mongo import loopback_port_available
+    from desktop_runtime.local_mongo import loopback_port_available
     if not loopback_port_available(DB_PORT):
         return prepare_existing_secure_mongo(root, device_id), None
     if (root / "mongo-data").exists():
@@ -99,7 +99,7 @@ def prepare_local_mongo(root: Path, device_id: str):
     mongod = find_mongod()
     if not mongod:
         raise SidecarPreflightError("MongoDB Community Server is not installed")
-    from .secure_runtime import start_secure_owned_mongo
+    from desktop_runtime.secure_runtime import start_secure_owned_mongo
     process, uri = start_secure_owned_mongo(mongod, DB_PORT, root, device_id)
     return uri, process
 
@@ -123,7 +123,7 @@ def find_mongod() -> str | None:
 
 
 def prepare_http_auth(device_id: str) -> tuple[str, str]:
-    from .secure_runtime import _native_store
+    from desktop_runtime.secure_runtime import _native_store
     import secrets
 
     store = _native_store()
@@ -139,8 +139,8 @@ def prepare_http_auth(device_id: str) -> tuple[str, str]:
 
 
 def run_service(*, control_stdin: bool = False) -> int:
-    from .local_mongo import app_data_dir, loopback_port_available
-    from .run_local import device_identity
+    from desktop_runtime.local_mongo import app_data_dir, loopback_port_available
+    from desktop_runtime.run_local import device_identity
 
     # Do not trust an inherited data-directory override or remote DB settings.
     os.environ.pop("GESTIONALE_DESKTOP_DATA_DIR", None)
@@ -179,7 +179,7 @@ def run_service(*, control_stdin: bool = False) -> int:
         return 0 if server.started else 1
     finally:
         if mongo_process is not None:
-            from .local_mongo import stop_owned_process
+            from desktop_runtime.local_mongo import stop_owned_process
             stop_owned_process(mongo_process)
 
 
@@ -194,8 +194,8 @@ def watch_shutdown(server) -> None:
 
 
 def show_login() -> int:
-    from .local_mongo import app_data_dir
-    from .run_local import device_identity
+    from desktop_runtime.local_mongo import app_data_dir
+    from desktop_runtime.run_local import device_identity
     root = app_data_dir()
     if root.is_symlink() or not (root / "device.id").is_file():
         raise SidecarPreflightError("Desktop has not been initialized")
