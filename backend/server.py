@@ -233,6 +233,11 @@ def _desktop_strict_mode() -> bool:
     return os.environ.get("GESTIONALE_DESKTOP_STRICT_MODE") == "1"
 
 
+def _desktop_standalone_mode() -> bool:
+    """Independent local workspace: edits never enter the cloud-sync outbox."""
+    return _desktop_strict_mode() and os.environ.get("GESTIONALE_DESKTOP_STANDALONE_MODE") == "1"
+
+
 def _validate_runtime_security() -> None:
     """Fuori dall'ambiente locale credenziali e CORS espliciti sono obbligatori."""
     if not _requires_secure_runtime():
@@ -284,7 +289,7 @@ async def lifespan(_app: FastAPI):
         if not os.environ.get("GESTIONALE_DESKTOP_DEVICE_ID"):
             raise RuntimeError("Identità desktop assente")
     await on_start()
-    if _desktop_strict_mode():
+    if _desktop_strict_mode() and not _desktop_standalone_mode():
         await create_desktop_outbox_indexes(db)
     try:
         yield
@@ -308,7 +313,7 @@ audit_router, _record_audit_event, list_audit_events = create_audit_router(
 @app.middleware("http")
 async def desktop_offline_write_guard(request: Request, call_next):
     """Block uninstrumented offline business writes pending full outbox coverage."""
-    if _desktop_strict_mode() and request.method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
+    if _desktop_strict_mode() and not _desktop_standalone_mode() and request.method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
         # The file restore is a deliberate local replacement after checksum
         # validation; business writes remain limited to the instrumented sale.
         path = request.url.path
@@ -1319,7 +1324,8 @@ sales = create_sales_router(
     request_operator=_request_operator,
     cash_movement_model=MovimentoCassa,
     create_backup_snapshot=lambda *args, **kwargs: create_backup_snapshot(*args, **kwargs),
-    desktop_device_id=os.environ.get("GESTIONALE_DESKTOP_DEVICE_ID") if _desktop_strict_mode() else None,
+    desktop_device_id=(os.environ.get("GESTIONALE_DESKTOP_DEVICE_ID")
+                       if _desktop_strict_mode() and not _desktop_standalone_mode() else None),
 )
 sales_router = sales["router"]
 list_vendite = sales["list_vendite"]

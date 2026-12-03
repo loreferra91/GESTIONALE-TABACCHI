@@ -141,6 +141,7 @@ def run_service(*, control_stdin: bool = False) -> int:
             "MONGO_URL": mongo_uri, "DB_NAME": DB_NAME,
             "ENVIRONMENT": "local",
             "GESTIONALE_DESKTOP_STRICT_MODE": "1",
+            "GESTIONALE_DESKTOP_STANDALONE_MODE": "1",
             "GESTIONALE_DESKTOP_DEVICE_ID": device,
             "APP_USERNAME": http_user, "APP_PASSWORD": http_password,
             "AGENT_INTEGRATION_ENABLED": "false",

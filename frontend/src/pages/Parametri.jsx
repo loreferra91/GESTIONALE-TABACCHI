@@ -410,7 +410,7 @@ export default function Parametri() {
             <div>
               <h2 className="font-heading font-black text-lg">Backup e ripristino</h2>
               <p className="text-sm text-slate-600">{desktopLocal
-                ? "Importa qui il file JSON scaricato dal gestionale online. L'importazione sostituisce solo i dati di questo computer; nessun dato viene inviato online."
+                ? "Importa qui il file JSON scaricato dal gestionale online. L'importazione sostituisce i dati e le modifiche locali; nessun dato viene inviato online."
                 : "Il primo utilizzo della giornata crea automaticamente un backup completo. Puoi anche scaricarne una copia sul computer."}</p>
             </div>
             <button data-testid="backup-create-download" onClick={createBackup} disabled={workingBackup} className="flex items-center gap-2 rounded-md bg-slate-900 px-4 py-2 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-40">
@@ -561,6 +561,7 @@ export default function Parametri() {
         onConfirm={restoreBackupFile}
       >
         <p>Verrà caricato <b>{restoreFile?.name}</b> e i dati operativi {desktopLocal ? "locali" : "attuali"} saranno sostituiti.</p>
+        {desktopLocal && <p className="mt-2 text-amber-800">Le modifiche effettuate offline dopo il backup online andranno perse da questa copia. Scarica prima un backup locale se vuoi conservarle.</p>}
         <p className="mt-2 text-slate-600">Il file viene controllato integralmente prima di modificare il database.</p>
       </ConfirmDialog>
     </Layout>

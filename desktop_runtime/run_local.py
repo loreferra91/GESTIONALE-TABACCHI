@@ -101,6 +101,7 @@ def main() -> int:
             "MONGO_URL": uri,
             "DB_NAME": "gestionale_desktop",
             "GESTIONALE_DESKTOP_STRICT_MODE": "1",
+            "GESTIONALE_DESKTOP_STANDALONE_MODE": "1",
             "GESTIONALE_DESKTOP_DEVICE_ID": device_id,
             "ENVIRONMENT": "local",
             "APP_USERNAME": username,
