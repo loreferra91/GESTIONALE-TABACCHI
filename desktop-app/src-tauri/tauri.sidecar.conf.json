@@ -4,6 +4,9 @@
   "bundle": {
     "externalBin": [
       "binaries/gestionale-runtime"
-    ]
+    ],
+    "macOS": {
+      "hardenedRuntime": false
+    }
   }
 }

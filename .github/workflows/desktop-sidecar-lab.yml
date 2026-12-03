@@ -90,6 +90,16 @@ jobs:
         working-directory: desktop-app
         run: npm run tauri -- build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }} --config src-tauri/tauri.sidecar.conf.json
 
+      - name: Verify signed macOS bundle can start the embedded Python runtime
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for app in desktop-app/src-tauri/target/${{ matrix.target }}/release/bundle/macos/*.app; do
+            test -d "$app"
+            "$app/Contents/MacOS/gestionale-runtime" --self-test
+          done
+
       - name: Archive unsigned lab installers
         uses: actions/upload-artifact@v4
         with:
