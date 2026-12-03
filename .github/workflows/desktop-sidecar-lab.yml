@@ -95,10 +95,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for app in desktop-app/src-tauri/target/${{ matrix.target }}/release/bundle/macos/*.app; do
-            test -d "$app"
-            "$app/Contents/MacOS/gestionale-runtime" --self-test
+          shopt -s nullglob
+          dmgs=(desktop-app/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg)
+          test "${#dmgs[@]}" -eq 1
+          mountpoint="$RUNNER_TEMP/desktop-sidecar-mount"
+          mkdir -p "$mountpoint"
+          for attempt in 1 2 3; do
+            if hdiutil attach "${dmgs[0]}" -nobrowse -readonly -mountpoint "$mountpoint"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep 2
           done
+          trap 'hdiutil detach "$mountpoint"' EXIT
+          apps=("$mountpoint"/*.app)
+          test "${#apps[@]}" -eq 1
+          "${apps[0]}/Contents/MacOS/gestionale-runtime" --self-test
 
       - name: Archive unsigned lab installers
         uses: actions/upload-artifact@v4
