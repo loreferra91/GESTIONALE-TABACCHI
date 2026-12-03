@@ -1,2 +1,3 @@
 -r ../backend/requirements-prod.txt
 keyring>=25.6.0,<27.0.0
+tzdata==2026.6
