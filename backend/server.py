@@ -309,8 +309,14 @@ audit_router, _record_audit_event, list_audit_events = create_audit_router(
 async def desktop_offline_write_guard(request: Request, call_next):
     """Block uninstrumented offline business writes pending full outbox coverage."""
     if _desktop_strict_mode() and request.method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
-        # A single instrumented sale path only; all other writes fail closed.
-        if request.url.path != "/api/vendite" or request.method.upper() != "POST":
+        # The file restore is a deliberate local replacement after checksum
+        # validation; business writes remain limited to the instrumented sale.
+        path = request.url.path
+        permitted = request.method.upper() == "POST" and (
+            path in {"/api/vendite", "/api/backup/restore-file", "/api/backup/create"}
+            or (path.startswith("/api/backup/") and path.endswith("/restore"))
+        )
+        if not permitted:
             return JSONResponse(status_code=423, content={
                 "detail": "Operazione non ancora certificata per desktop offline",
             })
@@ -1354,6 +1360,7 @@ backup = create_backup_router(
     session_kwargs=_session_kwargs,
     run_transactionally=_run_transactionally,
     read_capped=_read_capped,
+    desktop_strict_mode=_desktop_strict_mode,
 )
 backup_router = backup["router"]
 create_backup_snapshot = backup["create_backup_snapshot"]

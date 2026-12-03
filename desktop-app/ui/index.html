@@ -10,7 +10,7 @@
 <body>
   <main class="frame">
     <header class="top"><div class="glyph" aria-hidden="true">GT</div><div><p class="eyebrow">GESTIONALE TABACCHI</p><h1>App desktop</h1></div><span class="pill">OFFLINE IN PROVA</span></header>
-    <div class="notice" role="note"><strong>Due modalità separate.</strong> Online apre il gestionale in uso e può modificare i dati reali. Offline è ancora in prova: usa solo dati sintetici. Le modifiche locali non si sincronizzano con il servizio online.</div>
+    <div class="notice" role="note"><strong>Due modalità separate.</strong> Online apre il gestionale in uso. Offline può importare una copia del backup online sul computer. Le modifiche locali non si sincronizzano con il servizio online.</div>
     <section class="panel">
       <p class="kicker">Gestionale completo</p>
       <h2>Lavora online</h2>
@@ -30,14 +30,15 @@
         <button type="button" class="secondary" id="login" disabled>Mostra accesso locale</button>
       </div>
       <p id="credentials" class="footnote" hidden></p>
+      <p class="footnote">Per importare: scarica un backup completo da Parametri nella finestra online, apri il gestionale locale e scegli Parametri → Importa backup online. L'importazione sostituisce i dati locali dopo una conferma e crea una copia di sicurezza locale.</p>
       <p class="footnote">L'apertura usa una seconda finestra nativa, senza concedere comandi privilegiati alla pagina web.</p>
     </section>
     <section class="info">
       <h2>Stato delle funzioni</h2>
       <p>La modalità offline consente la lettura dei dati locali e le vendite manuali negozio. Le altre modifiche e la sincronizzazione cloud restano disabilitate finché la sicurezza dei dati non è verificata.</p>
-      <p>Installa MongoDB Community Server se il primo avvio segnala che manca. Usa solo dati di prova in questa versione.</p>
+      <p>Installa MongoDB Community Server se il primo avvio segnala che manca. Puoi consultare localmente una copia dei dati reali; le operazioni offline restano limitate e non aggiornano il gestionale online.</p>
     </section>
-    <footer>Versione 0.1.0-preview.1 · Online: dati del servizio esistente · Offline: dati locali di prova, senza sincronizzazione</footer>
+    <footer>Versione 0.1.0-preview.1 · Online: dati del servizio esistente · Offline: copia locale da backup, senza sincronizzazione</footer>
   </main>
 </body>
 </html>

@@ -44,6 +44,7 @@ function isoDateToCompactNumber(value) {
 }
 
 export default function Parametri() {
+  const desktopLocal = window.location.hostname === "127.0.0.1" && window.location.port === "18085";
   const [rows, setRows] = useState([]);
   const [importing, setImporting] = useState(false);
   const [importReport, setImportReport] = useState(null);
@@ -408,14 +409,16 @@ export default function Parametri() {
           <div className="flex items-start justify-between gap-3 mb-4">
             <div>
               <h2 className="font-heading font-black text-lg">Backup e ripristino</h2>
-              <p className="text-sm text-slate-600">Il primo utilizzo della giornata crea automaticamente un backup completo. Puoi anche scaricarne una copia sul Mac.</p>
+              <p className="text-sm text-slate-600">{desktopLocal
+                ? "Importa qui il file JSON scaricato dal gestionale online. L'importazione sostituisce solo i dati di questo computer; nessun dato viene inviato online."
+                : "Il primo utilizzo della giornata crea automaticamente un backup completo. Puoi anche scaricarne una copia sul computer."}</p>
             </div>
             <button data-testid="backup-create-download" onClick={createBackup} disabled={workingBackup} className="flex items-center gap-2 rounded-md bg-slate-900 px-4 py-2 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-40">
               <DownloadSimple size={16} /> Backup e scarica
             </button>
           </div>
           <div className="mb-4 rounded-md border border-blue-100 bg-blue-50 p-3">
-            <div className="text-xs font-bold uppercase tracking-wider text-blue-900">Ripristina da file</div>
+            <div className="text-xs font-bold uppercase tracking-wider text-blue-900">{desktopLocal ? "Importa backup online" : "Ripristina da file"}</div>
             <p className="mt-1 text-xs text-blue-800">Seleziona un file <code>gestionale-backup-….json</code>. Prima del ripristino verrà salvata automaticamente una copia dello stato attuale.</p>
             <input
               ref={restoreFileRef}
@@ -547,8 +550,8 @@ export default function Parametri() {
       </ConfirmDialog>
       <ConfirmDialog
         open={Boolean(restoreFile)}
-        title="Ripristinare il backup dal file?"
-        confirmLabel="Ripristina dal file"
+        title={desktopLocal ? "Importare il backup online?" : "Ripristinare il backup dal file?"}
+        confirmLabel={desktopLocal ? "Importa sul computer" : "Ripristina dal file"}
         danger
         loading={workingBackup}
         onCancel={() => {
@@ -557,7 +560,7 @@ export default function Parametri() {
         }}
         onConfirm={restoreBackupFile}
       >
-        <p>Verrà caricato <b>{restoreFile?.name}</b> e i dati operativi attuali saranno sostituiti.</p>
+        <p>Verrà caricato <b>{restoreFile?.name}</b> e i dati operativi {desktopLocal ? "locali" : "attuali"} saranno sostituiti.</p>
         <p className="mt-2 text-slate-600">Il file viene controllato integralmente prima di modificare il database.</p>
       </ConfirmDialog>
     </Layout>

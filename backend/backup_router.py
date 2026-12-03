@@ -19,7 +19,8 @@ from pymongo.errors import DuplicateKeyError
 BACKUP_COLLECTIONS = [
     "prodotti", "listino_adm", "vending", "storico_ordini", "parametri",
     "db_storico_vend", "db_storico_vending_ext", "vendite",
-    "vendite_bulk_imports", "versamenti", "prelievi_vending",
+    "vendite_bulk_imports", "cassa_rapida_batches", "vending_operations",
+    "accounting_baselines", "versamenti", "prelievi_vending",
     "scontrini_vending", "cassa_vending_stato", "vending_accounting_snapshots",
     "vending_accounting_state", "vending_accounting_events", "cassa",
     "ordini_fornitore", "ordini_fornitore_righe", "auto_order_import_state", "import_history", "adm_sync",
@@ -30,7 +31,8 @@ BACKUP_COLLECTIONS = [
 BACKUP_FILE_FORMAT = "gestionale-tabacchi-backup"
 BACKUP_FILE_VERSION = 1
 OPTIONAL_BACKUP_COLLECTIONS = {
-    "vendite_bulk_imports", "scontrini_vending", "cassa_vending_stato",
+    "vendite_bulk_imports", "cassa_rapida_batches", "vending_operations",
+    "accounting_baselines", "scontrini_vending", "cassa_vending_stato",
     "vending_accounting_snapshots", "vending_accounting_state",
     "vending_accounting_events", "anomalie_ignorate", "smart_venue",
     "smart_venue_hidden", "smart_venue_values", "smart_venue_movimenti", "ricezioni_merce",
@@ -51,6 +53,7 @@ EXCEL_IMPORT_BACKUP_COLLECTIONS = [
 
 def create_backup_router(
     *, get_database, session_kwargs, run_transactionally, read_capped,
+    desktop_strict_mode=lambda: False,
 ):
     router = APIRouter()
     daily_backup_tasks: Dict[str, asyncio.Task] = {}
@@ -394,6 +397,22 @@ def create_backup_router(
                     raise HTTPException(422, f"Checksum non valido per la collezione {collection_name}")
         return collections
 
+    def validate_desktop_import(payload: Any) -> Dict[str, List[Dict[str, Any]]]:
+        """Require the complete, checksummed online export before local replacement."""
+        collections = validate_backup_file(payload)
+        counts = payload.get("counts")
+        checksums = payload.get("checksums")
+        names = set(collections)
+        if not isinstance(counts, dict) or set(counts) != names:
+            raise HTTPException(422, "Il backup deve contenere il conteggio di ogni collezione")
+        if not isinstance(checksums, dict) or set(checksums) != names:
+            raise HTTPException(422, "Il backup deve contenere il checksum di ogni collezione")
+        if not isinstance(payload.get("created_at"), str) or not payload["created_at"].strip():
+            raise HTTPException(422, "Il backup non contiene la data di creazione")
+        # Older online exports may lack newly optional collections. Clear those
+        # locally as part of the replacement, or stale records would survive.
+        return {name: collections.get(name, []) for name in BACKUP_COLLECTIONS}
+
     async def restore_collections(collections, session=None):
         """Replace backed-up collections, compensating on standalone Mongo.
 
@@ -548,12 +567,14 @@ def create_backup_router(
 
     @router.post("/backup/restore-file")
     async def backup_restore_file(file: UploadFile = File(...)):
-        raw = await read_capped(file)
+        raw = await read_capped(
+            file, max_bytes=100 * 1024 * 1024 if desktop_strict_mode() else 20 * 1024 * 1024
+        )
         try:
             payload = json.loads(raw.decode("utf-8-sig"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise HTTPException(422, f"File di backup non leggibile: {exc}")
-        collections = validate_backup_file(payload)
+        collections = validate_desktop_import(payload) if desktop_strict_mode() else validate_backup_file(payload)
         database = get_database()
         async with restore_lock():
             pre_restore = await create_backup_snapshot(
@@ -581,6 +602,7 @@ def create_backup_router(
         "schedule_daily_backup": schedule_daily_backup,
         "backup_documents": backup_documents,
         "validate_backup_file": validate_backup_file,
+        "validate_desktop_import": validate_desktop_import,
         "restore_collections": restore_collections,
         "restore_lock": restore_lock,
         "backup_create": backup_create,
