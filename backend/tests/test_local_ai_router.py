@@ -37,9 +37,11 @@ def test_ai_tools_are_bounded_and_read_only():
     count = asyncio.run(local_ai_router._read_tool(database, "count_records", {"collection": "prodotti"}))
     total = asyncio.run(local_ai_router._read_tool(database, "sum_records", {"collection": "prodotti", "numeric_field": "prezzo"}))
     rows = asyncio.run(local_ai_router._read_tool(database, "find_records", {"collection": "prodotti", "field": "descrizione", "operator": "contains", "value": "Ali", "limit": 20}))
+    searched = asyncio.run(local_ai_router._read_tool(database, "search_records", {"collection": "prodotti", "query": "Alice"}))
     assert count["count"] == 2
     assert total["sum"] == "5.5"
     assert len(rows["records"]) == 1
+    assert searched["records"][0]["codice"] == "A"
     assert "api_key" not in rows["records"][0]
     for arguments in (
         {"collection": "backup_snapshot_items"},
