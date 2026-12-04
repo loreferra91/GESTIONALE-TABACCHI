@@ -206,4 +206,5 @@ def test_local_tool_selection_keeps_simple_questions_fast():
     assert names("Somma le vendite del mese") == ["sum_records", "count_records", "describe_collection"]
     assert "propose_stock_adjustment" in names("Proponi di correggere la giacenza del prodotto A a 4")
     assert "propose_minimum_stock" in names("Imposta la scorta minima del prodotto A a 5")
+    assert "propose_order_draft" in names("Prepara l'ordine Auto-Order suggerito")
     assert "propose_stock_adjustment" not in names("Analizza le giacenze")

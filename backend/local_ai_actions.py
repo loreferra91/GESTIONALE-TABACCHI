@@ -10,11 +10,11 @@ from fastapi import HTTPException
 
 try:
     from .auto_order_planning import is_orderable_product
-    from .auto_order_router import ScortaMinimaNegozioIn
+    from .auto_order_router import AutoOrderConfermaIn, AutoOrderRigaIn, ScortaMinimaNegozioIn
     from .real_stock_router import GiacenzaRealeIn, plan_vending_inventory
 except ImportError:  # Frozen desktop sidecar.
     from auto_order_planning import is_orderable_product
-    from auto_order_router import ScortaMinimaNegozioIn
+    from auto_order_router import AutoOrderConfermaIn, AutoOrderRigaIn, ScortaMinimaNegozioIn
     from real_stock_router import GiacenzaRealeIn, plan_vending_inventory
 
 
@@ -58,16 +58,22 @@ def _reason(arguments):
 
 
 class LocalActionPlanner:
-    def __init__(self, *, get_database, apply_stock, apply_minimum):
+    def __init__(self, *, get_database, apply_stock, apply_minimum,
+                 get_auto_order=None, select_order_rows=None, apply_order=None):
         self.get_database = get_database
         self.apply_stock = apply_stock
         self.apply_minimum = apply_minimum
+        self.get_auto_order = get_auto_order
+        self.select_order_rows = select_order_rows
+        self.apply_order = apply_order
         self._pending = {}
         self._lock = threading.Lock()
 
     async def propose(self, kind, arguments, operator):
         if not isinstance(arguments, dict):
             raise ValueError("Argomenti della proposta non validi")
+        if kind == "order_draft":
+            return await self._propose_order(arguments, operator)
         code = _code(arguments)
         product = await self.get_database().prodotti.find_one({"codice": code}, {"_id": 0})
         if not product:
@@ -138,6 +144,56 @@ class LocalActionPlanner:
         else:
             raise ValueError("Tipo di proposta non consentito")
 
+        return self._store(kind, data, operator, public, code)
+
+    async def _propose_order(self, arguments, operator):
+        if not self.get_auto_order or not self.select_order_rows or not self.apply_order:
+            raise ValueError("Preparazione ordini non disponibile")
+        code = arguments.get("codice")
+        quantity = arguments.get("quantita")
+        if code is not None:
+            code = _code(arguments)
+            quantity = _quantity(quantity, "Quantità da ordinare")
+            if quantity < 1 or quantity > 100_000:
+                raise ValueError("La quantità da ordinare deve essere fra 1 e 100.000")
+            requested = [AutoOrderRigaIn(codice=code, quantita=quantity)]
+        elif quantity is not None:
+            raise ValueError("Indica il codice esatto per una quantità specifica")
+        else:
+            requested = None
+        ao = await self.get_auto_order()
+        if ao.get("data_quality") != "DATI_AFFIDABILI":
+            raise ValueError("Auto-Order richiede verifica dei dati: apri la sezione Ordini e controllo")
+        if not ao.get("snapshot_key"):
+            raise ValueError("Snapshot Auto-Order non disponibile")
+        try:
+            rows = self.select_order_rows(ao, requested)
+        except HTTPException as exc:
+            raise ValueError(str(exc.detail)) from exc
+        if not rows:
+            raise ValueError("Auto-Order non propone articoli ordinabili")
+        if len(rows) > 30:
+            raise ValueError("L'ordine ha più di 30 righe: esaminalo nella sezione Auto-Order")
+        items = [
+            {"codice": str(row["codice"]), "quantita": int(row["qta_da_ordinare"]),
+             "descrizione": str(row.get("descrizione") or row["codice"])[:100]}
+            for row in rows
+        ]
+        data = {"codice": code or "AUTO-ORDER", "snapshot_key": ao["snapshot_key"], "righe": [
+            {"codice": item["codice"], "quantita": item["quantita"]} for item in items
+        ]}
+        public = {
+            "type": "order_draft", "title": f"Ordine Auto-Order · {len(items)} articoli",
+            "description": "Crea un ordine solo nella copia locale. Non lo invia al fornitore.",
+            "changes": [
+                {"label": f"{item['codice']} · {item['descrizione']}", "before": "—", "after": item["quantita"]}
+                for item in items
+            ],
+            "columns": [], "confirm_label": "Conferma e crea ordine locale",
+        }
+        return self._store("order_draft", data, operator, public, code or "AUTO-ORDER")
+
+    def _store(self, kind, data, operator, public, code):
         now = datetime.now(timezone.utc)
         proposal_id = str(uuid.uuid4())
         public.update({
@@ -188,6 +244,12 @@ class LocalActionPlanner:
             result = await self.apply_minimum(
                 data["codice"], ScortaMinimaNegozioIn(minimo=data["minimo"], version=data["version"])
             )
+        elif item["kind"] == "order_draft":
+            result = await self.apply_order(AutoOrderConfermaIn(
+                snapshot_key=data["snapshot_key"],
+                idempotency_key=f"ai-local:{proposal_id}",
+                righe=[AutoOrderRigaIn(**row) for row in data["righe"]],
+            ))
         else:
             raise HTTPException(422, "Tipo di proposta non valido")
         return {"applied": True, "type": item["kind"], "codice": data["codice"], "result": result}

@@ -1713,6 +1713,9 @@ local_ai_router = create_local_ai_router(
     standalone_enabled=_desktop_standalone_mode,
     apply_stock=update_giacenza_reale,
     apply_minimum=auto_order_module["update_scorta_minima"],
+    get_auto_order=auto_order,
+    select_order_rows=_auto_order_selected_rows,
+    apply_order=conferma_auto_order,
 )
 _import_smart_venue = smart_venue["import_smart_venue"]
 _parse_smart_venue_bulk_text = smart_venue["parse_smart_venue_bulk_text"]

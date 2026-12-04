@@ -1,8 +1,8 @@
-"""Read-only Ollama assistant for the independent desktop database.
+"""Bounded Ollama assistant for the independent desktop database.
 
 Only the local Ollama HTTP service is contacted. The model may request bounded
-reads from the collections included in a normal backup; it cannot issue Mongo
-queries, write data, run commands, or choose another network destination.
+reads or one-time proposals for existing business operations. It cannot issue
+raw Mongo writes, run commands, or choose another network destination.
 """
 
 import asyncio
@@ -300,6 +300,7 @@ TOOLS = [
     {"type": "function", "function": {"name": "sum_records", "description": "Somma un campo numerico fino a 10000 documenti; se il limite è superato chiede di restringere il filtro.", "parameters": {"type": "object", "properties": {**_FILTER_PROPERTIES, "numeric_field": {"type": "string"}}, "required": ["collection", "numeric_field"]}}},
     {"type": "function", "function": {"name": "propose_stock_adjustment", "description": "Prepara un'anteprima, senza scrivere, per correggere giacenze negozio o vending di un prodotto con codice esatto. Usa solo se l'utente chiede esplicitamente una correzione e fornisce la nuova quantità.", "parameters": {"type": "object", "properties": {"codice": {"type": "string"}, "giacenza_negozio": {"type": "integer"}, "giacenza_vending": {"type": "integer"}, "motivazione": {"type": "string"}}, "required": ["codice", "motivazione"]}}},
     {"type": "function", "function": {"name": "propose_minimum_stock", "description": "Prepara un'anteprima, senza scrivere, per cambiare la scorta minima Auto-Order di un prodotto con codice esatto. Usa solo se l'utente chiede esplicitamente una nuova soglia.", "parameters": {"type": "object", "properties": {"codice": {"type": "string"}, "minimo": {"type": "integer"}}, "required": ["codice", "minimo"]}}},
+    {"type": "function", "function": {"name": "propose_order_draft", "description": "Prepara un'anteprima di ordine Auto-Order locale senza inviarlo al fornitore. Senza codice usa tutte le righe suggerite. Per un solo articolo richiede codice esatto e quantita. Usa solo su richiesta esplicita di preparare un ordine.", "parameters": {"type": "object", "properties": {"codice": {"type": "string"}, "quantita": {"type": "integer"}}}}},
 ]
 
 
@@ -307,8 +308,10 @@ def _tools_for_question(question: str) -> list[dict]:
     """Keep the prompt small on local hardware while retaining full coverage."""
     normalized = unicodedata.normalize("NFKD", question).encode("ascii", "ignore").decode().lower()
     by_name = {tool["function"]["name"]: tool for tool in TOOLS}
-    action = any(word in normalized for word in ("propon", "corregg", "rettific", "modific", "impost", "porta", "cambia", "spost", "aument", "riduc"))
-    if action and any(word in normalized for word in ("scorta minima", "soglia")):
+    action = any(word in normalized for word in ("propon", "prepar", "crea", "corregg", "rettific", "modific", "impost", "porta", "cambia", "spost", "aument", "riduc"))
+    if action and any(word in normalized for word in ("ordin", "auto-order")) and not any(word in normalized for word in ("scorta minima", "soglia")):
+        names = ("propose_order_draft", "search_records", "find_records")
+    elif action and any(word in normalized for word in ("scorta minima", "soglia")):
         names = ("propose_minimum_stock", "search_records", "find_records")
     elif action and any(word in normalized for word in ("giacenz", "scort", "stock")):
         names = ("propose_stock_adjustment", "search_records", "find_records")
@@ -321,10 +324,12 @@ def _tools_for_question(question: str) -> list[dict]:
     return [by_name[name] for name in names]
 
 
-def create_local_ai_router(*, get_database, standalone_enabled, apply_stock, apply_minimum):
+def create_local_ai_router(*, get_database, standalone_enabled, apply_stock, apply_minimum,
+                           get_auto_order=None, select_order_rows=None, apply_order=None):
     router = APIRouter(prefix="/local-ai", tags=["desktop-local-ai"])
     actions = LocalActionPlanner(
         get_database=get_database, apply_stock=apply_stock, apply_minimum=apply_minimum,
+        get_auto_order=get_auto_order, select_order_rows=select_order_rows, apply_order=apply_order,
     )
     pull_lock = threading.Lock()
     pull_state = {"state": "idle", "status": "", "completed": 0, "total": 0, "error": ""}
@@ -441,7 +446,7 @@ def create_local_ai_router(*, get_database, standalone_enabled, apply_stock, app
                 "Se non conosci i campi usa describe_collection. Puoi contare, cercare e sommare in tutte le "
                 "collezioni del backup: " + ", ".join(BACKUP_COLLECTIONS) + ". "
                 "Se i risultati sono campionati o incompleti, dichiaralo. "
-                "Puoi preparare, senza applicare, rettifiche giacenze e modifiche della scorta minima "
+                "Puoi preparare, senza applicare, rettifiche giacenze, modifiche della scorta minima e ordini Auto-Order locali "
                 "solo quando l'utente chiede esplicitamente l'operazione e indica valori esatti. "
                 "L'utente deve vedere e confermare la proposta prima di ogni scrittura. "
                 "Per altre operazioni offri un'analisi e indica la sezione del gestionale da usare."
@@ -470,7 +475,7 @@ def create_local_ai_router(*, get_database, standalone_enabled, apply_stock, app
                 try:
                     if not isinstance(arguments, dict):
                         raise ValueError("Argomenti non validi")
-                    proposal_type = {"propose_stock_adjustment": "stock_adjustment", "propose_minimum_stock": "minimum_stock"}.get(name)
+                    proposal_type = {"propose_stock_adjustment": "stock_adjustment", "propose_minimum_stock": "minimum_stock", "propose_order_draft": "order_draft"}.get(name)
                     if proposal_type:
                         proposal = await actions.propose(
                             proposal_type, arguments,

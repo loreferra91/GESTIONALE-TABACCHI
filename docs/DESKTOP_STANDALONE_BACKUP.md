@@ -37,7 +37,7 @@ Il file JSON non è cifrato: proteggi la cartella e non condividerlo. La copia
 interna al MongoDB locale non sostituisce un backup scaricato e custodito fuori
 dal computer.
 
-## Assistente Ollama locale (anteprima 0.1.5)
+## Assistente Ollama locale (anteprima 0.1.6)
 
 Apri **Assistente locale** dalla barra laterale della copia offline. Se Ollama
 non è installato, premi **Installa Ollama**: l'app scarica l'installer ufficiale
@@ -66,14 +66,17 @@ memoria del computer per 10 minuti dopo l'uso, per evitare di ricaricarlo a
 ogni richiesta. Il consumo di memoria e la velocità dipendono dal modello e
 dall'hardware del computer.
 
-L'AI può preparare **rettifiche di giacenza negozio/vending** e **modifiche
-della scorta minima Auto-Order** quando specifichi codice e valori. Prima di
-qualsiasi scrittura mostra valori attuali, valori proposti e, per il vending,
-le colonne coinvolte. La proposta scade dopo 10 minuti, si applica una sola
-volta solo premendo **Conferma e applica** e viene rifiutata se i dati sono
-cambiati. Usa i normali controlli e registri di audit del gestionale. Per
-vendite, contabilità e altri flussi l'assistente fornisce analisi e rimanda
-alla relativa sezione per la registrazione manuale.
+L'AI può preparare **rettifiche di giacenza negozio/vending**, **modifiche
+della scorta minima** e **ordini Auto-Order locali**. Per un ordine puoi usare
+tutte le righe suggerite o indicare codice e quantità di un articolo. L'ordine
+richiede dati Auto-Order affidabili, è limitato a 30 righe nell'anteprima e
+non viene inviato al fornitore. Prima di qualsiasi scrittura l'app mostra i
+valori proposti e, per il vending, le colonne coinvolte. La proposta scade
+dopo 10 minuti, si applica una sola volta solo premendo il pulsante di
+conferma e viene rifiutata se i dati sono cambiati. Usa i normali controlli
+e registri di audit del gestionale. Per vendite, contabilità e altri flussi
+l'assistente fornisce analisi e rimanda alla relativa sezione per la
+registrazione manuale.
 
 **Controlla giacenze prodotti e vending** esegue un controllo diretto in sola
 lettura, senza passare dal modello AI. Verifica giacenze negative, colonne

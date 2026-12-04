@@ -58,7 +58,7 @@ export default function GlobalAssistant({ section }) {
     setError("");
     try {
       await api.post(`/local-ai/proposals/${answer.proposal.id}/confirm`, { confirm: true });
-      const applied = { answer: "Operazione applicata alla copia offline e registrata dal gestionale.", sources: answer.sources || [] };
+      const applied = { answer: answer.proposal.type === "order_draft" ? "Ordine creato nella copia offline. Verificalo in Auto-Order prima di inviarlo al fornitore." : "Operazione applicata alla copia offline e registrata dal gestionale.", sources: answer.sources || [] };
       setAnswer(applied);
       session.answer = applied;
     } catch (err) {
@@ -80,7 +80,7 @@ export default function GlobalAssistant({ section }) {
         <button type="button" onClick={() => { session.open = false; setOpen(false); }} aria-label="Chiudi assistente"><X size={20} /></button>
       </div>
       <div className="overflow-y-auto p-4">
-        <p className="mb-3 text-xs text-slate-600">Sezione: {section || "Gestionale"}. L’assistente legge tutto il backup locale. Può preparare rettifiche giacenze e soglie Auto-Order, da applicare solo dopo la tua conferma.</p>
+        <p className="mb-3 text-xs text-slate-600">Sezione: {section || "Gestionale"}. L’assistente legge tutto il backup locale. Può preparare rettifiche giacenze, soglie e ordini Auto-Order locali, da applicare solo dopo la tua conferma.</p>
         {!status.models?.length ? <p className="text-sm">Installa e avvia Ollama dalla pagina Assistente locale. <button type="button" className="font-semibold underline" onClick={() => { session.open = false; setOpen(false); navigate("/assistente-locale"); }}>Apri configurazione</button></p> : <form onSubmit={ask} className="space-y-2">
           <label htmlFor="global-ai-model" className="block text-sm font-semibold">Modello sul computer</label>
           <select id="global-ai-model" value={model || (status.model_ready ? status.model : status.models[0])} onChange={event => { setModel(event.target.value); session.model = event.target.value; }} className="w-full rounded-lg border border-slate-300 p-2 text-sm">

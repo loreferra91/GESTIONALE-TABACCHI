@@ -18,7 +18,7 @@ export default function LocalAIProposal({ proposal, busy, onConfirm, onDismiss }
       </div> : null}
       <p className="mt-3 text-xs text-slate-600">La proposta scade dopo 10 minuti. Prima di applicarla il gestionale ricontrolla i valori correnti.</p>
       <div className="mt-3 flex flex-wrap gap-2">
-        <button type="button" disabled={busy} onClick={onConfirm} className="rounded-lg bg-[#173d59] px-4 py-2 font-semibold text-white disabled:opacity-40">Conferma e applica</button>
+        <button type="button" disabled={busy} onClick={onConfirm} className="rounded-lg bg-[#173d59] px-4 py-2 font-semibold text-white disabled:opacity-40">{proposal.confirm_label || "Conferma e applica"}</button>
         <button type="button" disabled={busy} onClick={onDismiss} className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700 disabled:opacity-40">Non applicare</button>
       </div>
     </section>

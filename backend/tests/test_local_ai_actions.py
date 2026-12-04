@@ -94,6 +94,52 @@ def test_minimum_stock_preview_preserves_business_version():
     asyncio.run(scenario())
 
 
+def test_order_preview_requires_reliable_snapshot_and_explicit_confirmation():
+    database = AsyncMongoMockClient()["ai_action_order"]
+    applied = []
+    snapshot = {
+        "data_quality": "DATI_AFFIDABILI", "snapshot_key": "snapshot-1",
+        "righe": [{"codice": "A", "descrizione": "Prodotto A", "qta_da_ordinare": 4}],
+    }
+
+    async def get_auto_order():
+        return snapshot
+
+    def select_order_rows(ao, requested):
+        if requested:
+            return [{**ao["righe"][0], "qta_da_ordinare": requested[0].quantita}]
+        return ao["righe"]
+
+    async def apply_order(body):
+        applied.append(body)
+        return {"ok": True}
+
+    planner = LocalActionPlanner(
+        get_database=lambda: database, apply_stock=lambda *_: None,
+        apply_minimum=lambda *_: None, get_auto_order=get_auto_order,
+        select_order_rows=select_order_rows, apply_order=apply_order,
+    )
+
+    async def scenario():
+        proposal = await planner.propose("order_draft", {"codice": "A", "quantita": 6}, "desktop")
+        assert proposal["changes"] == [{"label": "A · Prodotto A", "before": "—", "after": 6}]
+        assert proposal["confirm_label"] == "Conferma e crea ordine locale"
+        assert not applied
+        result = await planner.confirm(proposal["id"], "desktop", object())
+        assert result["applied"] is True
+        assert applied[0].snapshot_key == "snapshot-1"
+        assert applied[0].righe[0].quantita == 6
+        assert applied[0].idempotency_key.startswith("ai-local:")
+        with pytest.raises(HTTPException) as reused:
+            await planner.confirm(proposal["id"], "desktop", object())
+        assert reused.value.status_code == 404
+        snapshot["data_quality"] = "DATI_PARZIALI"
+        with pytest.raises(ValueError):
+            await planner.propose("order_draft", {}, "desktop")
+
+    asyncio.run(scenario())
+
+
 def test_changed_vending_column_invalidates_preview():
     database = AsyncMongoMockClient()["ai_action_stale"]
 

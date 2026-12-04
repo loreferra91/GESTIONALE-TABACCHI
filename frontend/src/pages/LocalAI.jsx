@@ -77,7 +77,7 @@ export default function LocalAI() {
     setError("");
     try {
       await api.post(`/local-ai/proposals/${answer.proposal.id}/confirm`, { confirm: true });
-      setAnswer({ answer: "Operazione applicata alla copia offline e registrata dal gestionale.", sources: answer.sources || [] });
+      setAnswer({ answer: answer.proposal.type === "order_draft" ? "Ordine creato nella copia offline. Verificalo in Auto-Order prima di inviarlo al fornitore." : "Operazione applicata alla copia offline e registrata dal gestionale.", sources: answer.sources || [] });
     } catch (err) {
       setError(apiErrorMessage(err, "La proposta non è stata applicata"));
       setAnswer(null);
@@ -112,7 +112,7 @@ export default function LocalAI() {
         <div>
           <p className="text-sm font-bold uppercase tracking-wider text-amber-700">Solo sulla copia offline</p>
           <h1 className="mt-1 text-3xl font-bold text-slate-900">Assistente locale</h1>
-          <p className="mt-2 text-slate-600">Consulta i dati del gestionale con Ollama su questo computer. Le rettifiche delle giacenze e le soglie Auto-Order richiedono un’anteprima e la tua conferma; il controllo giacenze usa verifiche dirette del database.</p>
+          <p className="mt-2 text-slate-600">Consulta i dati del gestionale con Ollama su questo computer. Rettifiche delle giacenze, soglie e ordini Auto-Order locali richiedono un’anteprima e la tua conferma; il controllo giacenze usa verifiche dirette del database.</p>
         </div>
 
         {!LOCAL ? <div className="rounded-lg border border-amber-300 bg-amber-50 p-5">Apri questa funzione dalla copia desktop offline.</div> : (
