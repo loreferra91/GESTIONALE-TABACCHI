@@ -1,0 +1,125 @@
+import asyncio
+import base64
+import hashlib
+import os
+
+from fastapi.testclient import TestClient
+from mongomock_motor import AsyncMongoMockClient
+
+os.environ.setdefault("MONGO_URL", "mongodb://127.0.0.1:27017")
+os.environ.setdefault("DB_NAME", "gestionale_test")
+
+from backend import local_ai_router, server
+
+
+def _client(monkeypatch, database):
+    monkeypatch.setattr(server, "db", database)
+    monkeypatch.setenv("APP_USERNAME", "desktop-test")
+    monkeypatch.setenv("APP_PASSWORD", "desktop-password")
+    credentials = base64.b64encode(b"desktop-test:desktop-password").decode()
+    return TestClient(server.app), {"Authorization": f"Basic {credentials}"}
+
+
+def test_ai_routes_exist_only_for_independent_desktop(monkeypatch):
+    client, headers = _client(monkeypatch, AsyncMongoMockClient()["ai_disabled"])
+    monkeypatch.delenv("GESTIONALE_DESKTOP_STANDALONE_MODE", raising=False)
+    monkeypatch.delenv("GESTIONALE_DESKTOP_STRICT_MODE", raising=False)
+    assert client.get("/api/local-ai/status", headers=headers).status_code == 404
+    assert client.post("/api/local-ai/ask", headers=headers, json={"question": "Quanti prodotti?"}).status_code == 404
+
+
+def test_ai_tools_are_bounded_and_read_only():
+    database = AsyncMongoMockClient()["ai_tools"]
+    asyncio.run(database.prodotti.insert_many([
+        {"codice": "A", "descrizione": "Alice", "prezzo": 2.5, "giacenza_negozio": 1, "api_key": "hidden"},
+        {"codice": "B", "descrizione": "Bob", "prezzo": 3, "giacenza_negozio": 0},
+    ]))
+    count = asyncio.run(local_ai_router._read_tool(database, "count_records", {"collection": "prodotti"}))
+    total = asyncio.run(local_ai_router._read_tool(database, "sum_records", {"collection": "prodotti", "numeric_field": "prezzo"}))
+    rows = asyncio.run(local_ai_router._read_tool(database, "find_records", {"collection": "prodotti", "field": "descrizione", "operator": "contains", "value": "Ali", "limit": 20}))
+    assert count["count"] == 2
+    assert total["sum"] == "5.5"
+    assert len(rows["records"]) == 1
+    assert "api_key" not in rows["records"][0]
+    for arguments in (
+        {"collection": "backup_snapshot_items"},
+        {"collection": "prodotti", "field": "$where", "value": "true"},
+        {"collection": "prodotti", "field": "password", "value": "x"},
+    ):
+        try:
+            asyncio.run(local_ai_router._read_tool(database, "find_records", arguments))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"Accepted unsafe arguments: {arguments}")
+    assert asyncio.run(database.prodotti.count_documents({})) == 2
+
+
+def test_question_uses_local_model_and_verified_tool_result(monkeypatch):
+    database = AsyncMongoMockClient()["ai_question"]
+    asyncio.run(database.prodotti.insert_one({"codice": "A", "descrizione": "Test"}))
+    client, headers = _client(monkeypatch, database)
+    monkeypatch.setenv("GESTIONALE_DESKTOP_STRICT_MODE", "1")
+    monkeypatch.setenv("GESTIONALE_DESKTOP_STANDALONE_MODE", "1")
+    monkeypatch.setattr(local_ai_router, "_installed_models", lambda: [local_ai_router.DEFAULT_MODEL])
+    calls = []
+
+    def fake_ollama(method, path, *, payload, timeout=(3, 90)):
+        assert method == "POST" and path == "/api/chat"
+        calls.append(payload)
+        if len(calls) == 1:
+            return {"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "count_records", "arguments": {"collection": "prodotti"}}}]}}
+        assert payload["messages"][-1]["role"] == "tool"
+        assert '"count": 1' in payload["messages"][-1]["content"]
+        return {"message": {"role": "assistant", "content": "C'è 1 prodotto."}}
+
+    monkeypatch.setattr(local_ai_router, "_ollama_json", fake_ollama)
+    status = client.get("/api/local-ai/status", headers=headers)
+    assert status.status_code == 200
+    assert status.headers["cache-control"] == "no-store"
+    response = client.post("/api/local-ai/ask", headers=headers, json={"question": "Quanti prodotti sono presenti?"})
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {"answer": "C'è 1 prodotto.", "sources": [{"collection": "prodotti", "operation": "count_records"}]}
+    assert len(calls) == 2
+    cloud = client.post("/api/local-ai/ask", headers=headers, json={"question": "Quanti prodotti?", "model": "remote:cloud"})
+    assert cloud.status_code == 503
+    assert len(calls) == 2
+
+
+def test_official_installer_is_verified_before_opening(monkeypatch, tmp_path):
+    payload = b"official-installer-test"
+    path = tmp_path / "Ollama.dmg"
+    monkeypatch.setattr(local_ai_router, "_installer_path", lambda: (path, hashlib.sha256(payload).hexdigest()))
+
+    class Response:
+        url = "https://release-assets.githubusercontent.com/installer"
+        headers = {"content-length": str(len(payload))}
+
+        def __enter__(self): return self
+        def __exit__(self, *_): return None
+        def raise_for_status(self): return None
+        def iter_content(self, chunk_size): yield payload
+
+    class Session:
+        def __enter__(self): return self
+        def __exit__(self, *_): return None
+        def get(self, url, **kwargs):
+            assert url.startswith("https://github.com/ollama/ollama/releases/download/")
+            return Response()
+
+    monkeypatch.setattr(local_ai_router, "_session", lambda: Session())
+    progress = []
+    assert local_ai_router._download_official_installer(lambda completed, total: progress.append((completed, total))) == path
+    assert path.read_bytes() == payload
+    assert progress[-1] == (len(payload), len(payload))
+
+    path.unlink()
+    monkeypatch.setattr(local_ai_router, "_installer_path", lambda: (path, "0" * 64))
+    try:
+        local_ai_router._download_official_installer(lambda *_: None)
+    except RuntimeError as exc:
+        assert "SHA-256" in str(exc)
+    else:
+        raise AssertionError("Accepted an installer with an invalid checksum")
+    assert not path.exists()

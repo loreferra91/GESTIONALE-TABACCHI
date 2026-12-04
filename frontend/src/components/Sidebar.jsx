@@ -14,6 +14,7 @@ import {
   List,
   ListChecks,
   Package,
+  Robot,
   Receipt,
   ShoppingCart,
   Storefront,
@@ -70,6 +71,7 @@ const DIRECT_ITEMS = {
   dashboard: { to: "/", label: "Dashboard", icon: ChartBar, testid: "nav-dashboard", end: true },
   vending: { to: "/vending", label: "Vending", icon: Storefront, testid: "nav-vending" },
   accounting: { to: "/contabilita", label: "Contabilità", icon: Calculator, testid: "nav-contabilita" },
+  localAI: { to: "/assistente-locale", label: "Assistente locale", icon: Robot, testid: "nav-local-ai" },
 };
 
 const DEFAULT_OPEN = Object.fromEntries(GROUPS.map(group => [group.id, false]));
@@ -144,6 +146,7 @@ export default function Sidebar() {
         <div className="border-t border-white/10 py-2"><NavItem item={DIRECT_ITEMS.vending} closeMenu={closeMenu} /></div>
         <Group group={GROUPS[2]} expanded={expanded.ordini} toggle={() => toggleGroup("ordini")} closeMenu={closeMenu} />
         <div className="border-t border-white/10 py-2"><NavItem item={DIRECT_ITEMS.accounting} closeMenu={closeMenu} /></div>
+        {window.location.hostname === "127.0.0.1" && window.location.port === "18085" ? <div className="border-t border-white/10 py-2"><NavItem item={DIRECT_ITEMS.localAI} closeMenu={closeMenu} /></div> : null}
         <Group group={GROUPS[3]} expanded={expanded.impostazioni} toggle={() => toggleGroup("impostazioni")} closeMenu={closeMenu} />
       </nav>
     </>

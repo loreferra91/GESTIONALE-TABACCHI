@@ -34,3 +34,24 @@ sostituisce. Un backup locale può essere ripristinato dalla stessa pagina.
 Il file JSON non è cifrato: proteggi la cartella e non condividerlo. La copia
 interna al MongoDB locale non sostituisce un backup scaricato e custodito fuori
 dal computer.
+
+## Assistente Ollama locale (anteprima 0.1.2)
+
+Apri **Assistente locale** dalla barra laterale della copia offline. Se Ollama
+non è installato, premi **Installa Ollama**: l'app scarica l'installer ufficiale
+`v0.40.21` da GitHub, ne verifica lo SHA-256 e lo apre. Completa l'installazione
+di macOS o Windows e avvia Ollama. Su Windows l'installer è circa 2 GB; su Mac
+circa 235 MB. È disponibile anche un collegamento al sito ufficiale.
+
+Premi poi **Scarica il modello locale**. Il modello predefinito
+`qwen3:4b-instruct` è circa 2,5 GB e viene scaricato una sola volta tramite
+Ollama. Una volta pronto, le domande funzionano senza Internet. Il modello è
+separato dal backup e non viene trasferito insieme al JSON.
+
+L'assistente è disponibile solo nella modalità desktop indipendente. Può
+contare, cercare e sommare in sola lettura nelle collezioni incluse nel backup;
+ogni lettura è limitata e le ricerche più ampie potrebbero richiedere una
+domanda più precisa. Le richieste al modello usano esclusivamente
+`127.0.0.1:11434`; non selezionano modelli cloud e non inviano dati a Render.
+Le risposte generate possono contenere errori: verifica i numeri nel gestionale
+prima di usarli per operazioni o decisioni.

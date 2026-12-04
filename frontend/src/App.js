@@ -22,6 +22,7 @@ import Contabilita from "./pages/Contabilita";
 import SmartVenue from "./pages/SmartVenue";
 import SmartVenueControllo from "./pages/SmartVenueControllo";
 import GiacenzeReali from "./pages/GiacenzeReali";
+import LocalAI from "./pages/LocalAI";
 
 class AppErrorBoundary extends React.Component {
   constructor(props) {
@@ -82,6 +83,7 @@ function App() {
           <Route path="/scontrini-vending" element={<ScontriniVending />} />
           <Route path="/cassa-rapida" element={<CassaRapida />} />
           <Route path="/parametri" element={<Parametri />} />
+          <Route path="/assistente-locale" element={<LocalAI />} />
         </Routes>
       </BrowserRouter>
       <Toaster position="top-right" richColors />
