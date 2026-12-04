@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import threading
+import unicodedata
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -24,8 +25,10 @@ from pydantic import BaseModel, Field
 
 try:
     from .backup_router import BACKUP_COLLECTIONS
+    from .local_inventory_audit import format_inventory_audit, inventory_audit
 except ImportError:  # Frozen sidecar imports backend/server.py as a top-level module.
     from backup_router import BACKUP_COLLECTIONS
+    from local_inventory_audit import format_inventory_audit, inventory_audit
 
 
 OLLAMA_URL = "http://127.0.0.1:11434"
@@ -172,6 +175,14 @@ def _collection(arguments: dict) -> str:
     if name not in BACKUP_COLLECTIONS:
         raise ValueError("Collezione non consentita; usa il nome esatto nell'elenco")
     return name
+
+
+def _is_inventory_audit_question(question: str) -> bool:
+    normalized = unicodedata.normalize("NFKD", question).encode("ascii", "ignore").decode().lower()
+    topic = ("giacenz", "scort", "stock")
+    intent = ("incongruen", "anomali", "controll", "verific", "disalline",
+              "differenz", "coerenz", "negativ", "capacita")
+    return any(word in normalized for word in topic) and any(word in normalized for word in intent)
 
 
 async def _read_tool(database, name: str, arguments: dict) -> dict:
@@ -327,6 +338,8 @@ def create_local_ai_router(*, get_database, standalone_enabled):
     @router.post("/ask")
     async def ask(body: AskInput):
         require_desktop()
+        if _is_inventory_audit_question(body.question):
+            return await audit_inventory()
         try:
             models = await asyncio.to_thread(_installed_models)
         except (requests.RequestException, ValueError) as exc:
@@ -380,5 +393,21 @@ def create_local_ai_router(*, get_database, standalone_enabled):
                         content = json.dumps({**result, "records": records, "truncated": True}, ensure_ascii=False, default=str)
                 messages.append({"role": "tool", "tool_name": name, "content": content[:30000]})
         return {"answer": "La domanda richiede più letture di quelle consentite in una sola risposta. Prova a restringerla.", "sources": used}
+
+    @router.get("/inventory-audit")
+    async def audit_inventory():
+        require_desktop()
+        try:
+            report = await asyncio.wait_for(inventory_audit(get_database()), timeout=30)
+        except asyncio.TimeoutError as exc:
+            raise HTTPException(504, "Controllo giacenze scaduto; riprova") from exc
+        return {
+            "answer": format_inventory_audit(report),
+            "sources": [
+                {"collection": "prodotti", "operation": "inventory_audit"},
+                {"collection": "vending", "operation": "inventory_audit"},
+            ],
+            "audit": report,
+        }
 
     return router

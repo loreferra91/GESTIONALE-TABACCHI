@@ -70,6 +70,21 @@ export default function LocalAI() {
     }
   };
 
+  const auditInventory = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setAnswer(null);
+    try {
+      const response = await api.get("/local-ai/inventory-audit", { timeout: 45000 });
+      setAnswer(response.data);
+    } catch (err) {
+      setError(apiErrorMessage(err, "Controllo giacenze non riuscito"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const progress = status?.download;
   const percent = progress?.total ? Math.min(100, Math.round(100 * progress.completed / progress.total)) : null;
   const installer = status?.installer;
@@ -81,7 +96,7 @@ export default function LocalAI() {
         <div>
           <p className="text-sm font-bold uppercase tracking-wider text-amber-700">Solo sulla copia offline</p>
           <h1 className="mt-1 text-3xl font-bold text-slate-900">Assistente locale</h1>
-          <p className="mt-2 text-slate-600">Consulta in sola lettura i dati del gestionale. Le domande e i documenti letti vengono elaborati da Ollama su questo computer.</p>
+          <p className="mt-2 text-slate-600">Consulta in sola lettura i dati del gestionale. Le domande AI usano Ollama su questo computer; il controllo giacenze usa verifiche dirette del database.</p>
         </div>
 
         {!LOCAL ? <div className="rounded-lg border border-amber-300 bg-amber-50 p-5">Apri questa funzione dalla copia desktop offline.</div> : (
@@ -116,6 +131,7 @@ export default function LocalAI() {
             <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
               <h2 className="text-xl font-semibold">Interroga il gestionale</h2>
               <p className="mt-2 text-sm text-slate-600">L’assistente può leggere le collezioni del backup: prodotti, vendite, ordini, vending, contabilità e storico. Le risposte AI possono sbagliare: verifica i numeri prima di usarli per decisioni operative.</p>
+              <button type="button" disabled={busy} onClick={auditInventory} className="mt-4 rounded-lg border border-[#173d59] px-4 py-2 font-semibold text-[#173d59] disabled:opacity-40">Controlla giacenze prodotti e vending</button>
               <form onSubmit={ask} className="mt-4 space-y-3">
                 {status?.models?.length ? <div>
                   <label htmlFor="local-ai-model" className="mb-1 block font-semibold">Modello locale</label>
@@ -129,7 +145,7 @@ export default function LocalAI() {
               </form>
               {error ? <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-red-800">{error}</p> : null}
               {answer ? <div className="mt-5 rounded-lg bg-slate-50 p-4" role="status">
-                <h3 className="font-semibold">Risposta</h3>
+                <h3 className="font-semibold">{answer.audit ? "Verifica giacenze" : "Risposta"}</h3>
                 <p className="mt-2 whitespace-pre-wrap text-slate-800">{answer.answer}</p>
                 <p className="mt-3 text-xs text-slate-500">Letture: {answer.sources?.length ? answer.sources.map(source => `${source.collection} (${source.operation})`).join(", ") : "nessuna"}.</p>
               </div> : null}

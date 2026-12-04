@@ -35,7 +35,7 @@ Il file JSON non è cifrato: proteggi la cartella e non condividerlo. La copia
 interna al MongoDB locale non sostituisce un backup scaricato e custodito fuori
 dal computer.
 
-## Assistente Ollama locale (anteprima 0.1.2)
+## Assistente Ollama locale (anteprima 0.1.3)
 
 Apri **Assistente locale** dalla barra laterale della copia offline. Se Ollama
 non è installato, premi **Installa Ollama**: l'app scarica l'installer ufficiale
@@ -55,3 +55,11 @@ domanda più precisa. Le richieste al modello usano esclusivamente
 `127.0.0.1:11434`; non selezionano modelli cloud e non inviano dati a Render.
 Le risposte generate possono contenere errori: verifica i numeri nel gestionale
 prima di usarli per operazioni o decisioni.
+
+**Controlla giacenze prodotti e vending** esegue un controllo diretto in sola
+lettura, senza passare dal modello AI. Verifica giacenze negative, colonne
+oltre capacità, codici vending senza prodotto e differenze fra il riepilogo
+vending del prodotto e la somma delle colonne fisiche. Anche una domanda sulle
+incongruenze delle giacenze usa questo controllo. Il risultato distingue una
+copia ancora vuota da un controllo senza anomalie; se una collezione supera
+20.000 righe, indica che la verifica è parziale.

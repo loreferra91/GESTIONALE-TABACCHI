@@ -125,3 +125,28 @@ def test_official_installer_is_verified_before_opening(monkeypatch, tmp_path):
     else:
         raise AssertionError("Accepted an installer with an invalid checksum")
     assert not path.exists()
+
+
+def test_stock_inconsistency_question_uses_direct_audit_without_model(monkeypatch):
+    database = AsyncMongoMockClient()["ai_stock_audit"]
+    asyncio.run(database.prodotti.insert_one({
+        "codice": "A", "descrizione": "Prodotto A",
+        "giacenza_negozio": 2, "giacenza_vending": 3,
+    }))
+    asyncio.run(database.vending.insert_one({
+        "id": "A1", "colonna": "A1", "codice": "A",
+        "giacenza": 1, "capacita_max": 5,
+    }))
+    client, headers = _client(monkeypatch, database)
+    monkeypatch.setenv("GESTIONALE_DESKTOP_STRICT_MODE", "1")
+    monkeypatch.setenv("GESTIONALE_DESKTOP_STANDALONE_MODE", "1")
+    monkeypatch.setattr(local_ai_router, "_installed_models", lambda: [])
+    monkeypatch.setattr(local_ai_router, "_ollama_json", lambda *a, **k: (_ for _ in ()).throw(AssertionError("Ollama should not be called")))
+    question = "controlla le giacenze per capire se ci sono delle incongruenze. su prodotti, vending"
+    response = client.post("/api/local-ai/ask", headers=headers, json={"question": question, "model": "qwen3.5:4b"})
+    assert response.status_code == 200
+    assert response.json()["audit"]["issue_counts"]["vending_total_mismatch"] == 1
+    assert "somma colonne" in response.json()["answer"]
+    direct = client.get("/api/local-ai/inventory-audit", headers=headers)
+    assert direct.status_code == 200
+    assert direct.json()["audit"]["issue_counts"]["vending_total_mismatch"] == 1
