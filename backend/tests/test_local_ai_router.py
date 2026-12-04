@@ -26,6 +26,8 @@ def test_ai_routes_exist_only_for_independent_desktop(monkeypatch):
     monkeypatch.delenv("GESTIONALE_DESKTOP_STRICT_MODE", raising=False)
     assert client.get("/api/local-ai/status", headers=headers).status_code == 404
     assert client.post("/api/local-ai/ask", headers=headers, json={"question": "Quanti prodotti?"}).status_code == 404
+    assert client.post("/api/local-ai/proposals", headers=headers, json={"type": "minimum_stock", "arguments": {"codice": "A", "minimo": 2}}).status_code == 404
+    assert client.post("/api/local-ai/proposals/example/confirm", headers=headers, json={"confirm": True}).status_code == 404
 
 
 def test_ai_tools_are_bounded_and_read_only():
@@ -38,11 +40,17 @@ def test_ai_tools_are_bounded_and_read_only():
     total = asyncio.run(local_ai_router._read_tool(database, "sum_records", {"collection": "prodotti", "numeric_field": "prezzo"}))
     rows = asyncio.run(local_ai_router._read_tool(database, "find_records", {"collection": "prodotti", "field": "descrizione", "operator": "contains", "value": "Ali", "limit": 20}))
     searched = asyncio.run(local_ai_router._read_tool(database, "search_records", {"collection": "prodotti", "query": "Alice"}))
+    described = asyncio.run(local_ai_router._read_tool(database, "describe_collection", {"collection": "prodotti"}))
+    overview = asyncio.run(local_ai_router._read_tool(database, "overview_collections", {}))
     assert count["count"] == 2
     assert total["sum"] == "5.5"
     assert len(rows["records"]) == 1
     assert searched["records"][0]["codice"] == "A"
     assert "api_key" not in rows["records"][0]
+    assert described["count"] == 2
+    assert "api_key" not in described["fields"]
+    assert overview["counts"]["prodotti"] == 2
+    assert overview["counts"]["vending"] == 0
     for arguments in (
         {"collection": "backup_snapshot_items"},
         {"collection": "prodotti", "field": "$where", "value": "true"},
@@ -66,7 +74,9 @@ def test_question_uses_local_model_and_verified_tool_result(monkeypatch):
     monkeypatch.setattr(local_ai_router, "_installed_models", lambda: [local_ai_router.DEFAULT_MODEL])
     calls = []
 
-    def fake_ollama(method, path, *, payload, timeout=(3, 90)):
+    def fake_ollama(method, path, *, payload=None, timeout=(3, 90)):
+        if method == "GET" and path == "/api/ps":
+            return {"models": []}
         assert method == "POST" and path == "/api/chat"
         calls.append(payload)
         if len(calls) == 1:
@@ -150,3 +160,49 @@ def test_stock_inconsistency_question_uses_direct_audit_without_model(monkeypatc
     direct = client.get("/api/local-ai/inventory-audit", headers=headers)
     assert direct.status_code == 200
     assert direct.json()["audit"]["issue_counts"]["vending_total_mismatch"] == 1
+
+
+def test_model_prepares_reviewable_action_without_writing(monkeypatch):
+    database = AsyncMongoMockClient()["ai_action_preview"]
+    asyncio.run(database.prodotti.insert_one({
+        "codice": "A", "descrizione": "Prodotto A", "giacenza_negozio": 2,
+    }))
+    client, headers = _client(monkeypatch, database)
+    monkeypatch.setenv("GESTIONALE_DESKTOP_STRICT_MODE", "1")
+    monkeypatch.setenv("GESTIONALE_DESKTOP_STANDALONE_MODE", "1")
+    monkeypatch.setattr(local_ai_router, "_installed_models", lambda: [local_ai_router.DEFAULT_MODEL])
+
+    def fake_ollama(method, path, *, payload, timeout=(3, 90)):
+        assert method == "POST" and path == "/api/chat"
+        assert "Prodotti" in payload["messages"][0]["content"]
+        assert payload["keep_alive"] == "10m"
+        return {"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {
+            "name": "propose_stock_adjustment", "arguments": {
+                "codice": "A", "giacenza_negozio": 4,
+                "motivazione": "Conteggio fisico del negozio",
+            },
+        }}]}}
+
+    monkeypatch.setattr(local_ai_router, "_ollama_json", fake_ollama)
+    response = client.post("/api/local-ai/ask", headers=headers, json={
+        "question": "Proponi di portare la giacenza negozio di A a 4 dopo il conteggio fisico",
+        "context": "/prodotti",
+    })
+    assert response.status_code == 200
+    proposal = response.json()["proposal"]
+    assert proposal["requires_confirmation"] is True
+    assert proposal["changes"][0] == {"label": "Negozio", "before": 2, "after": 4}
+    assert asyncio.run(database.prodotti.find_one({"codice": "A"}))["giacenza_negozio"] == 2
+    assert client.post(f"/api/local-ai/proposals/{proposal['id']}/confirm", headers=headers, json={"confirm": False}).status_code == 422
+    assert asyncio.run(database.prodotti.find_one({"codice": "A"}))["giacenza_negozio"] == 2
+
+
+def test_local_tool_selection_keeps_simple_questions_fast():
+    def names(question):
+        return [tool["function"]["name"] for tool in local_ai_router._tools_for_question(question)]
+
+    assert names("Quanti prodotti ci sono?") == ["count_records", "search_records"]
+    assert names("Somma le vendite del mese") == ["sum_records", "count_records", "describe_collection"]
+    assert "propose_stock_adjustment" in names("Proponi di correggere la giacenza del prodotto A a 4")
+    assert "propose_minimum_stock" in names("Imposta la scorta minima del prodotto A a 5")
+    assert "propose_stock_adjustment" not in names("Analizza le giacenze")

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import Layout from "../components/Layout";
 import { api, apiErrorMessage } from "../lib/api";
+import LocalAIProposal from "../components/LocalAIProposal";
 
 const LOCAL = typeof window !== "undefined" && window.location.hostname === "127.0.0.1" && window.location.port === "18085";
 const OLLAMA_DOWNLOAD = /Windows/i.test(navigator.userAgent)
@@ -61,10 +62,25 @@ export default function LocalAI() {
     setAnswer(null);
     try {
       const model = selectedModel || (status.model_ready ? status.model : status.models[0]);
-      const response = await api.post("/local-ai/ask", { question: question.trim(), model }, { timeout: 300000 });
+      const response = await api.post("/local-ai/ask", { question: question.trim(), model, context: "/assistente-locale" }, { timeout: 300000 });
       setAnswer(response.data);
     } catch (err) {
       setError(apiErrorMessage(err, "Il modello locale non ha risposto"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirmProposal = async () => {
+    if (!answer?.proposal || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api.post(`/local-ai/proposals/${answer.proposal.id}/confirm`, { confirm: true });
+      setAnswer({ answer: "Operazione applicata alla copia offline e registrata dal gestionale.", sources: answer.sources || [] });
+    } catch (err) {
+      setError(apiErrorMessage(err, "La proposta non è stata applicata"));
+      setAnswer(null);
     } finally {
       setBusy(false);
     }
@@ -96,7 +112,7 @@ export default function LocalAI() {
         <div>
           <p className="text-sm font-bold uppercase tracking-wider text-amber-700">Solo sulla copia offline</p>
           <h1 className="mt-1 text-3xl font-bold text-slate-900">Assistente locale</h1>
-          <p className="mt-2 text-slate-600">Consulta in sola lettura i dati del gestionale. Le domande AI usano Ollama su questo computer; il controllo giacenze usa verifiche dirette del database.</p>
+          <p className="mt-2 text-slate-600">Consulta i dati del gestionale con Ollama su questo computer. Le rettifiche delle giacenze e le soglie Auto-Order richiedono un’anteprima e la tua conferma; il controllo giacenze usa verifiche dirette del database.</p>
         </div>
 
         {!LOCAL ? <div className="rounded-lg border border-amber-300 bg-amber-50 p-5">Apri questa funzione dalla copia desktop offline.</div> : (
@@ -138,6 +154,7 @@ export default function LocalAI() {
                   <select id="local-ai-model" className="w-full rounded-lg border border-slate-300 p-2" value={selectedModel || (status.model_ready ? status.model : status.models[0])} onChange={event => setSelectedModel(event.target.value)}>
                     {status.models.map(model => <option key={model} value={model}>{model}</option>)}
                   </select>
+                  {status.loaded_models?.includes(selectedModel || (status.model_ready ? status.model : status.models[0])) ? <p className="mt-1 text-xs text-emerald-700">Modello già caricato in memoria</p> : null}
                 </div> : null}
                 <label htmlFor="local-ai-question" className="block font-semibold">La tua domanda</label>
                 <textarea id="local-ai-question" className="min-h-28 w-full rounded-lg border border-slate-300 p-3" maxLength={1200} value={question} onChange={event => setQuestion(event.target.value)} placeholder="Per esempio: quanti prodotti hanno giacenza negozio pari a zero?" />
@@ -148,6 +165,7 @@ export default function LocalAI() {
                 <h3 className="font-semibold">{answer.audit ? "Verifica giacenze" : "Risposta"}</h3>
                 <p className="mt-2 whitespace-pre-wrap text-slate-800">{answer.answer}</p>
                 <p className="mt-3 text-xs text-slate-500">Letture: {answer.sources?.length ? answer.sources.map(source => `${source.collection} (${source.operation})`).join(", ") : "nessuna"}.</p>
+                <LocalAIProposal proposal={answer.proposal} busy={busy} onConfirm={confirmProposal} onDismiss={() => setAnswer(null)} />
               </div> : null}
             </section>
           </>
