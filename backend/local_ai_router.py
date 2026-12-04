@@ -222,11 +222,20 @@ async def _read_tool(database, name: str, arguments: dict) -> dict:
     query = _filter(arguments)
     if name == "describe_collection":
         rows = await collection.find({}, {"_id": 0}).limit(2).to_list(2)
-        examples = [_clean(row) for row in rows]
+        cleaned = [_clean(row) for row in rows]
+        examples = [
+            {
+                key: (value[:120] if isinstance(value, str) else
+                      json.dumps(value, ensure_ascii=False, default=str)[:120]
+                      if isinstance(value, (dict, list)) else value)
+                for key, value in list(row.items())[:20]
+            }
+            for row in cleaned
+        ]
         return {
             "collection": collection_name,
             "count": await collection.count_documents({}),
-            "fields": sorted({field for row in examples for field in row})[:60],
+            "fields": sorted({field for row in cleaned for field in row})[:60],
             "examples": examples,
         }
     if name == "count_records":

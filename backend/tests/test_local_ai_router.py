@@ -33,7 +33,7 @@ def test_ai_routes_exist_only_for_independent_desktop(monkeypatch):
 def test_ai_tools_are_bounded_and_read_only():
     database = AsyncMongoMockClient()["ai_tools"]
     asyncio.run(database.prodotti.insert_many([
-        {"codice": "A", "descrizione": "Alice", "prezzo": 2.5, "giacenza_negozio": 1, "api_key": "hidden"},
+        {"codice": "A", "descrizione": "Alice" + "x" * 500, "prezzo": 2.5, "giacenza_negozio": 1, "api_key": "hidden"},
         {"codice": "B", "descrizione": "Bob", "prezzo": 3, "giacenza_negozio": 0},
     ]))
     count = asyncio.run(local_ai_router._read_tool(database, "count_records", {"collection": "prodotti"}))
@@ -49,6 +49,7 @@ def test_ai_tools_are_bounded_and_read_only():
     assert "api_key" not in rows["records"][0]
     assert described["count"] == 2
     assert "api_key" not in described["fields"]
+    assert len(described["examples"][0]["descrizione"]) == 120
     assert overview["counts"]["prodotti"] == 2
     assert overview["counts"]["vending"] == 0
     for arguments in (
