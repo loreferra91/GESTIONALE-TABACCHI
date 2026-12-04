@@ -15,7 +15,9 @@ locali verso Render.
    lo stato indica che è pronto, scegli **Mostra accesso locale**, apri la
    finestra locale e inserisci lì le
    credenziali mostrate dal launcher. La sessione termina quando si arresta il
-   backend locale.
+   backend locale. Se un primo avvio si interrompe subito, il launcher ritenta
+   una volta. Su macOS, autorizza l'accesso al Portachiavi se compare la
+   richiesta. Se l'avvio continua a fallire, usa **Riprova avvio locale**.
 4. In **Parametri → Importa backup online**, seleziona il JSON e conferma.
    L'importazione valida formato, versione, collezioni, conteggi e checksum;
    accetta fino a 100 MB. Il database locale crea un backup interno prima della
@@ -35,7 +37,7 @@ Il file JSON non è cifrato: proteggi la cartella e non condividerlo. La copia
 interna al MongoDB locale non sostituisce un backup scaricato e custodito fuori
 dal computer.
 
-## Assistente Ollama locale (anteprima 0.1.3)
+## Assistente Ollama locale (anteprima 0.1.4)
 
 Apri **Assistente locale** dalla barra laterale della copia offline. Se Ollama
 non è installato, premi **Installa Ollama**: l'app scarica l'installer ufficiale

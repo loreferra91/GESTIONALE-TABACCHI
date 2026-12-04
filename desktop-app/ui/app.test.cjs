@@ -19,6 +19,7 @@ function launcher(initialRunning = false) {
   let running = initialRunning;
   let ready = false;
   let timer;
+  let retryTimer;
   const calls = [];
   const context = {
     document: { getElementById(id) { return nodes[id]; } },
@@ -32,6 +33,8 @@ function launcher(initialRunning = false) {
     } } } },
     setInterval(callback) { timer = callback; return 1; },
     clearInterval() { timer = null; },
+    setTimeout(callback) { retryTimer = callback; return 2; },
+    clearTimeout() { retryTimer = null; },
     Date,
   };
   vm.runInNewContext(source, context);
@@ -40,6 +43,7 @@ function launcher(initialRunning = false) {
     setReady(value) { ready = value; },
     setRunning(value) { running = value; },
     async tick() { if (timer) await timer(); },
+    async retry() { if (retryTimer) { const callback = retryTimer; retryTimer = null; await callback(); } },
   };
 }
 
@@ -61,6 +65,25 @@ test('starts offline runtime on launch, enables the app when healthy, and recove
   assert.equal(ui.nodes.start.disabled, false);
   assert.equal(ui.nodes.stop.disabled, true);
   assert.match(ui.nodes.message.textContent, /si è arrestato/);
+});
+
+test('retries once when the first startup exits before becoming ready', async () => {
+  const ui = launcher();
+  await settle();
+  ui.setRunning(false);
+  await ui.tick();
+  assert.match(ui.nodes.message.textContent, /Riprovo automaticamente/);
+  assert.equal(ui.nodes.start.disabled, true);
+  await ui.tick();
+  assert.match(ui.nodes.message.textContent, /Riprovo automaticamente/);
+
+  await ui.retry();
+  assert.equal(ui.calls.filter(call => call === 'start_experimental_runtime').length, 2);
+  ui.setRunning(false);
+  await ui.tick();
+  assert.match(ui.nodes.message.textContent, /Portachiavi/);
+  await ui.retry();
+  assert.equal(ui.calls.filter(call => call === 'start_experimental_runtime').length, 2);
 });
 
 test('does not spawn a second backend after a launcher reload', async () => {

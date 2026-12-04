@@ -14,6 +14,9 @@ let checkInFlight = false;
 let launchStartedAt = 0;
 let stopping = false;
 let startedOnce = false;
+let reachedReady = false;
+let startupRetry = null;
+let startupRetriesRemaining = 1;
 
 function showStatus(kind, detail) {
   status.classList.remove("ok", "bad");
@@ -47,6 +50,7 @@ async function refreshRuntime() {
     setControls(running, ready);
 
     if (ready) {
+      reachedReady = true;
       showStatus("ok", "Copia offline pronta sul tuo computer. Apri il gestionale locale per lavorare.");
     } else if (running && stopping) {
       showStatus("pending", "Arresto della copia locale in corso…");
@@ -56,9 +60,25 @@ async function refreshRuntime() {
         ? "Avvio in corso. Se macOS chiede l'accesso al Portachiavi, premi «Consenti» e attendi."
         : "Avvio del database e del gestionale locale in corso…");
     } else {
+      if (startupRetry) {
+        start.disabled = true;
+        showStatus("pending", "Il primo avvio si è interrotto. Riprovo automaticamente…");
+        return;
+      }
+      if (startedOnce && !stopping && !reachedReady && startupRetriesRemaining > 0
+          && Date.now() - launchStartedAt < 15000) {
+        startupRetriesRemaining -= 1;
+        start.disabled = true;
+        showStatus("pending", "Il primo avvio si è interrotto. Riprovo automaticamente…");
+        startupRetry = setTimeout(() => {
+          startupRetry = null;
+          return startRuntime(true);
+        }, 1500);
+        return;
+      }
       showStatus(startedOnce && !stopping ? "bad" : "pending",
         startedOnce && !stopping
-          ? "Il backend locale si è arrestato. Controlla MongoDB e riprova l'avvio."
+          ? "Il servizio locale si è arrestato. Riprova l'avvio; se macOS chiede accesso al Portachiavi, premi «Consenti». Se il problema continua, controlla MongoDB Community Server."
           : "Copia offline arrestata. Premi «Riprova avvio locale» per riaprirla.");
       stopping = false;
       if (monitorTimer) {
@@ -78,7 +98,15 @@ function monitorRuntime() {
   if (!monitorTimer) monitorTimer = setInterval(refreshRuntime, 1200);
 }
 
-async function startRuntime() {
+async function startRuntime(isRetry = false) {
+  if (!isRetry) {
+    startupRetriesRemaining = 1;
+    reachedReady = false;
+    if (startupRetry) {
+      clearTimeout(startupRetry);
+      startupRetry = null;
+    }
+  }
   start.disabled = true;
   launchStartedAt = Date.now();
   stopping = false;
@@ -108,7 +136,7 @@ online.addEventListener("click", async () => {
 });
 
 check.addEventListener("click", refreshRuntime);
-start.addEventListener("click", startRuntime);
+start.addEventListener("click", () => startRuntime());
 
 open.addEventListener("click", async () => {
   open.disabled = true;
