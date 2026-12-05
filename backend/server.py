@@ -27,6 +27,7 @@ if __package__:
     from .desktop_sync.local_outbox import create_indexes as create_desktop_outbox_indexes
     from .audit_router import create_audit_router
     from .agent_integration_router import create_agent_integration_router
+    from .local_ai_router import create_local_ai_router
     from .auto_order_router import (
         AutoOrderConfermaIn, AutoOrderRigaIn, auto_order_snapshot_key,
         create_auto_order_router,
@@ -119,6 +120,7 @@ else:
     from desktop_sync.local_outbox import create_indexes as create_desktop_outbox_indexes
     from audit_router import create_audit_router
     from agent_integration_router import create_agent_integration_router
+    from local_ai_router import create_local_ai_router
     from auto_order_router import (
         AutoOrderConfermaIn, AutoOrderRigaIn, auto_order_snapshot_key,
         create_auto_order_router,
@@ -483,7 +485,7 @@ async def security_headers(request: Request, call_next):
     response.headers.setdefault(
         "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
     )
-    if request.scope["path"] in AGENT_SERVICE_PATHS:
+    if request.scope["path"] in AGENT_SERVICE_PATHS or request.scope["path"].startswith("/api/local-ai/"):
         response.headers.setdefault("Cache-Control", "no-store")
     return response
 
@@ -1706,6 +1708,15 @@ smart_venue = create_smart_venue_router(
 )
 smart_venue_router = smart_venue["router"]
 agent_integration_router = create_agent_integration_router(get_database=lambda: db)
+local_ai_router = create_local_ai_router(
+    get_database=lambda: db,
+    standalone_enabled=_desktop_standalone_mode,
+    apply_stock=update_giacenza_reale,
+    apply_minimum=auto_order_module["update_scorta_minima"],
+    get_auto_order=auto_order,
+    select_order_rows=_auto_order_selected_rows,
+    apply_order=conferma_auto_order,
+)
 _import_smart_venue = smart_venue["import_smart_venue"]
 _parse_smart_venue_bulk_text = smart_venue["parse_smart_venue_bulk_text"]
 _resolve_smart_venue_product_rows = smart_venue["resolve_smart_venue_product_rows"]
@@ -1742,6 +1753,7 @@ api.include_router(auto_order_router)
 api.include_router(dashboard_router)
 api.include_router(smart_venue_router)
 api.include_router(agent_integration_router)
+api.include_router(local_ai_router)
 app.include_router(api)
 
 

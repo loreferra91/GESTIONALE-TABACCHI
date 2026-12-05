@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import Sidebar from "./Sidebar";
 import DataStatusBar from "./DataStatusBar";
 import GlobalSearch from "./GlobalSearch";
+import GlobalAssistant from "./GlobalAssistant";
 
 export default function Layout({ children, title, subtitle, actions, statusMode = "full", workspace = false }) {
   const location = useLocation();
@@ -50,6 +51,7 @@ export default function Layout({ children, title, subtitle, actions, statusMode 
           {children}
         </div>
       </main>
+      {desktopLocal ? <GlobalAssistant section={title} /> : null}
     </div>
   );
 }

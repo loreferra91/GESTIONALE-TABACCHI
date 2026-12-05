@@ -1,6 +1,6 @@
 [package]
 name = "gestionale_tabacchi_desktop_preview"
-version = "0.1.1"
+version = "0.1.7"
 description = "Non-operational desktop launcher preview for Gestionale Tabacchi"
 authors = ["Gestionale Tabacchi"]
 license = "UNLICENSED"

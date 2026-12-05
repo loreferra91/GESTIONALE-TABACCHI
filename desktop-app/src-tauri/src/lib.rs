@@ -11,6 +11,32 @@ const LOCAL_PORT: u16 = 18085;
 const LOCAL_URL: &str = "http://127.0.0.1:18085/desktop-login";
 const ONLINE_URL: &str = "https://gestionale-tabacchi.onrender.com/";
 const APP_NAME: &str = "God Services Gestionale Tabacchi";
+const DESKTOP_LAYOUT_WIDTH: f64 = 1600.0;
+
+fn fit_local_webview(window: &tauri::WebviewWindow) {
+    let size = match window.inner_size() {
+        Ok(size) => size,
+        Err(_) => return,
+    };
+    let scale_factor = match window.scale_factor() {
+        Ok(scale_factor) if scale_factor > 0.0 => scale_factor,
+        _ => return,
+    };
+    let logical_width = size.width as f64 / scale_factor;
+    let zoom = (logical_width / DESKTOP_LAYOUT_WIDTH).clamp(0.75, 1.0);
+    let _ = window.set_zoom(zoom);
+}
+
+fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    sidecar::stop_on_main_close(window, event);
+    if window.label() == "gestionale"
+        && matches!(event, tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. })
+    {
+        if let Some(webview) = window.app_handle().get_webview_window("gestionale") {
+            fit_local_webview(&webview);
+        }
+    }
+}
 
 #[derive(Serialize)]
 struct ProbeResult {
@@ -85,12 +111,15 @@ pub(crate) fn open_local_backend_inner(app: tauri::AppHandle) -> Result<(), Stri
     let url = LOCAL_URL
         .parse()
         .map_err(|_| "URL locale non valido.".to_string())?;
-    WebviewWindowBuilder::new(&app, "gestionale", WebviewUrl::External(url))
+    let window = WebviewWindowBuilder::new(&app, "gestionale", WebviewUrl::External(url))
         .title("Gestionale Tabacchi — laboratorio locale")
         .inner_size(1280.0, 820.0)
         .min_inner_size(850.0, 600.0)
+        .maximized(true)
+        .prevent_overflow()
         .build()
         .map_err(|_| "Impossibile aprire la finestra del gestionale.".to_string())?;
+    fit_local_webview(&window);
     Ok(())
 }
 
@@ -130,7 +159,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .manage(sidecar::RuntimeState::default())
-        .on_window_event(sidecar::stop_on_main_close)
+        .on_window_event(handle_window_event)
         .invoke_handler(tauri::generate_handler![
             probe_local_backend,
             open_online_gestionale,
