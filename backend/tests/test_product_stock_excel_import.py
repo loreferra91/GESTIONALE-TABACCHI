@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import openpyxl
 import pytest
 from fastapi import HTTPException, UploadFile
+from mongomock_motor import AsyncMongoMockClient
 
 os.environ.setdefault("MONGO_URL", "mongodb://127.0.0.1:27017")
 os.environ.setdefault("DB_NAME", "gestionale_test")
@@ -99,6 +100,24 @@ def test_full_import_rejects_workbook_without_supported_headers(monkeypatch):
     assert exc.value.status_code == 422
     assert "Nessun foglio importabile" in exc.value.detail
     assert server.IMPORT_PROGRESS["test-invalid-format"]["status"] == "failed"
+
+
+def test_stock_import_blocks_after_movement_ledger_starts(monkeypatch):
+    monkeypatch.setenv("ENABLE_LEGACY_EXCEL_IMPORT", "true")
+    database = AsyncMongoMockClient()["stock_import_guard"]
+    monkeypatch.setattr(server, "db", database)
+    payload = io.BytesIO()
+    inventory_workbook().save(payload)
+    upload = UploadFile(filename="giacenze.xlsx", file=io.BytesIO(payload.getvalue()))
+
+    async def exercise():
+        await database.inventory_movements.insert_one({"id": "m1"})
+        with pytest.raises(HTTPException) as exc:
+            await server.import_excel_full(upload, "stock-import-guard", "confermo-import-legacy")
+        assert exc.value.status_code == 409
+        assert await database.backup_snapshots.count_documents({}) == 0
+        assert await database.prodotti.count_documents({}) == 0
+    asyncio.run(exercise())
 
 
 def test_stock_import_history_is_explicitly_non_accounting(monkeypatch):

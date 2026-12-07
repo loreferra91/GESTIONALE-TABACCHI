@@ -51,7 +51,7 @@
     "react-dom": "19.0.0",
     "react-hook-form": "7.56.2",
     "react-resizable-panels": "3.0.1",
-    "react-router-dom": "7.18.2",
+    "react-router-dom": "7.18.5",
     "react-scripts": "5.0.1",
     "recharts": "3.6.0",
     "sonner": "2.0.3",
@@ -100,7 +100,11 @@
   "resolutions": {
     "@svgr/webpack": "8.1.0",
     "**/@svgr/plugin-svgo/svgo": "3.3.5",
-    "react-router": "7.18.2",
+    "react-router": "7.18.5",
+    "cross-spawn": "7.1.2",
+    "webpack-dev-middleware": "7.4.6",
+    "websocket-driver": "0.8.3",
+    "terser": "5.51.3",
     "node-forge": "1.4.0",
     "fast-uri": "3.1.9",
     "flatted": "3.4.2",
@@ -124,7 +128,8 @@
     "**/axios/form-data": "4.0.6",
     "**/jsdom/form-data": "3.0.5",
     "**/postcss-svgo/svgo": "2.8.4",
-    "**/webpack-dev-server/ws": "8.21.0",
+    "**/webpack-dev-server/ws": "8.23.0",
+    "**/jsdom/ws": "7.5.14",
     "**/postcss-load-config/yaml": "2.8.3",
     "**/cosmiconfig/yaml": "1.10.3",
     "**/cssnano/yaml": "1.10.3",
@@ -154,7 +159,7 @@
     "**/readdirp/picomatch": "2.3.2",
     "**/jest-util/picomatch": "2.3.2",
     "**/tinyglobby/picomatch": "4.0.4",
-    "http-proxy-middleware": "2.0.10"
+    "http-proxy-middleware": "2.0.12"
   },
   "packageManager": "yarn@1.22.22+sha512.a6b2f7906b721bba3d67d4aff083df04dad64c399707841b7acf00f6b133b7ac24255f2652fa22ae3534329dc6180534e98d17432037ff6fd140556e2bb3137e"
 }

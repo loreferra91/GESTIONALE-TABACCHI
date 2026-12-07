@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import logging
+import os
 import secrets
 import uuid
 from typing import Any, Dict, List, Optional
@@ -26,7 +27,7 @@ BACKUP_COLLECTIONS = [
     "ordini_fornitore", "ordini_fornitore_righe", "auto_order_import_state", "import_history", "adm_sync",
     "anomalie_ignorate", "smart_venue", "smart_venue_hidden",
     "smart_venue_values", "smart_venue_movimenti", "ricezioni_merce", "rettifiche_inventario",
-    "rettifiche_venduti", "reconciliation_cases", "audit_events",
+    "rettifiche_venduti", "reconciliation_cases", "audit_events", "inventory_movements",
 ]
 BACKUP_FILE_FORMAT = "gestionale-tabacchi-backup"
 BACKUP_FILE_VERSION = 1
@@ -37,7 +38,7 @@ OPTIONAL_BACKUP_COLLECTIONS = {
     "vending_accounting_events", "anomalie_ignorate", "smart_venue",
     "smart_venue_hidden", "smart_venue_values", "smart_venue_movimenti", "ricezioni_merce",
     "rettifiche_inventario", "rettifiche_venduti", "reconciliation_cases",
-    "audit_events", "auto_order_import_state",
+    "audit_events", "auto_order_import_state", "inventory_movements",
 }
 BACKUP_RETENTION_LIMIT = 3
 BACKUP_PARTIAL_RETENTION_LIMIT = 6
@@ -64,6 +65,47 @@ def create_backup_router(
             resolved = resolved.replace(tzinfo=timezone.utc)
         return resolved, resolved.astimezone(BUSINESS_TIMEZONE).date().isoformat()
 
+    @asynccontextmanager
+    async def consistent_read_session(database):
+        """Keep every collection read at one MongoDB snapshot timestamp.
+
+        Snapshot sessions do not put the (potentially large) backup writes in a
+        transaction. Only in-memory test doubles may use best-effort reads;
+        real databases without snapshot support fail closed.
+        """
+        client = getattr(database, "client", None)
+        start_session = getattr(client, "start_session", None)
+        local = str(os.environ.get("ENVIRONMENT") or "").strip().lower() in {
+            "development", "dev", "local", "test", "testing",
+        }
+        test_double = client is None or "mongomock" in type(
+            getattr(database, "delegate", None)
+        ).__module__.lower()
+        if not test_double:
+            command = getattr(getattr(client, "admin", None), "command", None)
+            if not callable(command):
+                raise HTTPException(503, "Backup non disponibile: topologia MongoDB non verificabile")
+            hello = await command("hello")
+            capable = bool(
+                (hello.get("setName") or hello.get("msg") == "isdbgrid")
+                and int(hello.get("maxWireVersion") or 0) >= 13
+            )
+            if not capable:
+                raise HTTPException(503, "Backup non disponibile: letture snapshot MongoDB non supportate")
+        session = None
+        if callable(start_session):
+            try:
+                session = await start_session(snapshot=True)
+            except (AttributeError, NotImplementedError, TypeError):
+                session = None
+        if session is None and not (local and test_double):
+            raise HTTPException(503, "Backup non disponibile: letture snapshot MongoDB non supportate")
+        try:
+            yield session
+        finally:
+            if session is not None:
+                await session.end_session()
+
     async def create_backup_snapshot(
         label: str,
         reason: str = "manuale",
@@ -80,40 +122,43 @@ def create_backup_router(
         checksums: Dict[str, str] = {}
         await database.backup_snapshot_items.delete_many({"snapshot_id": snapshot_id})
         try:
-            for collection_name in names:
-                cursor = database[collection_name].find({}, {"_id": 0})
-                digest = hashlib.sha256()
-                count = 0
-                pending = []
+            async with consistent_read_session(database) as read_session:
+                for collection_name in names:
+                    cursor = database[collection_name].find(
+                        {}, {"_id": 0}, **session_kwargs(read_session)
+                    )
+                    digest = hashlib.sha256()
+                    count = 0
+                    pending = []
 
-                async def store_document(document):
-                    nonlocal count, pending
-                    digest.update(json.dumps(
-                        document, ensure_ascii=False, sort_keys=True,
-                        separators=(",", ":"), default=str,
-                    ).encode("utf-8"))
-                    digest.update(b"\n")
-                    pending.append({
-                        "snapshot_id": snapshot_id,
-                        "collection": collection_name,
-                        "position": count,
-                        "doc": document,
-                    })
-                    count += 1
-                    if len(pending) >= 1000:
+                    async def store_document(document):
+                        nonlocal count, pending
+                        digest.update(json.dumps(
+                            document, ensure_ascii=False, sort_keys=True,
+                            separators=(",", ":"), default=str,
+                        ).encode("utf-8"))
+                        digest.update(b"\n")
+                        pending.append({
+                            "snapshot_id": snapshot_id,
+                            "collection": collection_name,
+                            "position": count,
+                            "doc": document,
+                        })
+                        count += 1
+                        if len(pending) >= 1000:
+                            await database.backup_snapshot_items.insert_many(pending)
+                            pending = []
+
+                    try:
+                        async for document in cursor:
+                            await store_document(document)
+                    except TypeError:
+                        for document in await cursor.to_list(None):
+                            await store_document(document)
+                    if pending:
                         await database.backup_snapshot_items.insert_many(pending)
-                        pending = []
-
-                try:
-                    async for document in cursor:
-                        await store_document(document)
-                except TypeError:
-                    for document in await cursor.to_list(None):
-                        await store_document(document)
-                if pending:
-                    await database.backup_snapshot_items.insert_many(pending)
-                counts[collection_name] = count
-                checksums[collection_name] = digest.hexdigest()
+                    counts[collection_name] = count
+                    checksums[collection_name] = digest.hexdigest()
         except Exception:
             await database.backup_snapshot_items.delete_many({"snapshot_id": snapshot_id})
             raise
@@ -127,6 +172,7 @@ def create_backup_router(
             "checksums": checksums,
             "total_docs": sum(counts.values()),
             "partial": collection_names is not None,
+            "read_consistency": "snapshot" if read_session is not None else "best_effort_local",
             "status": "READY",
         }
         if metadata:
@@ -396,6 +442,18 @@ def create_backup_router(
                     raise HTTPException(422, f"Checksum non valido per la collezione {collection_name}")
         return collections
 
+    async def require_ledger_compatible_restore(database, collections, session=None):
+        """Never rewind stock while leaving a newer movement history in place."""
+        if "inventory_movements" in collections or not {"prodotti", "vending"}.intersection(collections):
+            return
+        kwargs = session_kwargs(session)
+        if await database["inventory_movements"].count_documents({}, limit=1, **kwargs):
+            raise HTTPException(
+                409,
+                "Ripristino bloccato: il backup modifica le giacenze ma non contiene il registro movimenti. "
+                "Serve un backup completo creato dopo l'avvio del registro.",
+            )
+
     async def restore_collections(collections, session=None):
         """Replace backed-up collections, compensating on standalone Mongo.
 
@@ -404,6 +462,7 @@ def create_backup_router(
         an in-memory preimage and restore it if any delete/insert step fails.
         """
         database = get_database()
+        await require_ledger_compatible_restore(database, collections, session)
         kwargs = session_kwargs(session)
         names = [name for name in BACKUP_COLLECTIONS if name in collections]
         preimage = {}
@@ -532,6 +591,7 @@ def create_backup_router(
             if not meta:
                 raise HTTPException(404, "backup non trovato")
             collections = await load_restore_snapshot(meta)
+            await require_ledger_compatible_restore(database, collections)
             pre_restore = await create_backup_snapshot(
                 f"Prima del ripristino {datetime.now(timezone.utc).strftime('%d/%m/%Y %H:%M')}",
                 "pre-restore",
@@ -558,6 +618,7 @@ def create_backup_router(
         collections = validate_backup_file(payload)
         database = get_database()
         async with restore_lock():
+            await require_ledger_compatible_restore(database, collections)
             pre_restore = await create_backup_snapshot(
                 f"Prima del ripristino file {datetime.now(timezone.utc).strftime('%d/%m/%Y %H:%M')}",
                 "pre-restore-file",

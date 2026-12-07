@@ -724,3 +724,17 @@ def test_sales_period_report_ignores_legacy_history_and_import_cutoff(monkeypatc
 
     assert result["totale"] == 104
     assert [product["codice"] for product in result["prodotti"]] == ["A1", "B2"]
+
+
+def test_report_invalid_future_amount_does_not_hide_valid_window(monkeypatch):
+    db = AsyncMongoMockClient()['report_window_test']
+    monkeypatch.setattr(server, 'db', db)
+    async def scenario():
+        await db.vendite.insert_many([
+            {'data': '2026-11-19', 'codice': 'P', 'quantita': 2, 'importo': 10},
+            {'data': '2099-01-01', 'codice': 'P', 'quantita': 1, 'importo': 'invalid'},
+        ])
+        result = await server._sales_period_report(7)
+        assert result['totale'] == 10
+        assert result['data_a'] == '2026-11-19'
+    asyncio.run(scenario())

@@ -77,6 +77,7 @@ if __package__:
         import_includes_accounting as _import_includes_accounting,
     )
     from .inventory_analytics_router import create_inventory_analytics_router
+    from .inventory_ledger import create_inventory_ledger_router
     from .index_migrations import migrate_unique_business_indexes
     from .money import Money, money, money_decimal, money_sum, money_product, nonnegative_money
     from .operations_router import create_operations_router
@@ -168,6 +169,7 @@ else:
         import_includes_accounting as _import_includes_accounting,
     )
     from inventory_analytics_router import create_inventory_analytics_router
+    from inventory_ledger import create_inventory_ledger_router
     from index_migrations import migrate_unique_business_indexes
     from money import Money, money, money_decimal, money_sum, money_product, nonnegative_money
     from operations_router import create_operations_router
@@ -432,6 +434,7 @@ DEFAULT_PARAMS = {
     "FATT_SETTIMANALE": {"valore": 1.15, "descrizione": "Fattore fabbisogno settimanale"},
     "GIORNI_COPERTURA_MIN": {"valore": 7, "descrizione": "Riordina se lo stock negozio copre meno di N giorni di vendite"},
     "GIORNI_COPERTURA_TARGET": {"valore": 14, "descrizione": "Copertura target (giorni) dopo il riordino"},
+    "AUTO_ORDER_ML_ENABLED": {"valore": 0, "descrizione": "Usa ML solo dopo backtest favorevole su dati reali (0/1)"},
     "AUTO_ORDER_FINESTRA_GG": {"valore": 10, "descrizione": "Giorni recenti usati da Auto-Order per calcolare la domanda reale"},
     "AUTO_ORDER_FINESTRA_BREVE_GG": {"valore": 10, "descrizione": "Finestra breve Auto-Order (giorni)"},
     "AUTO_ORDER_FINESTRA_LUNGA_GG": {"valore": 30, "descrizione": "Finestra lunga Auto-Order (giorni)"},
@@ -534,7 +537,7 @@ def _validate_required_index_results(results: List[Dict[str, Any]]) -> None:
         f"{item.get('collection')}.{item.get('field')}"
         for item in results if item.get("status") == "duplicates"
     ]
-    if blocked and _is_production():
+    if blocked and _requires_secure_runtime():
         raise RuntimeError(
             "Indici univoci essenziali non creati per duplicati preesistenti: "
             + ", ".join(blocked)
@@ -617,6 +620,9 @@ async def on_start():
             db.smart_venue_movimenti.create_index([("codice", 1), ("stato", 1), ("created_at", -1)]),
             db.smart_venue_movimenti.create_index("ordine_id"),
             db.rettifiche_inventario.create_index([("codice", 1), ("created_at", -1)]),
+            db.inventory_movements.create_index([("location", 1), ("location_id", 1), ("recorded_at", -1)]),
+            db.inventory_movements.create_index([("code", 1), ("recorded_at", -1)]),
+            db.inventory_movements.create_index("id", unique=True),
             db.rettifiche_venduti.create_index([("codice", 1), ("created_at", -1)]),
             db.reconciliation_cases.create_index("fingerprint", unique=True),
             db.reconciliation_cases.create_index([("stato", 1), ("updated_at", -1)]),
@@ -655,7 +661,7 @@ async def on_start():
             logging.info("Operational data migrations disabled; use the controlled migration procedure")
     except Exception as e:
         logging.exception("seed failed: %s", e)
-        if _is_production():
+        if _requires_secure_runtime():
             raise
 
 
@@ -1612,6 +1618,7 @@ api.include_router(sales_router)
 api.include_router(csv_vending_accounting_router)
 api.include_router(real_stock_router)
 api.include_router(inventory_analytics_router)
+api.include_router(create_inventory_ledger_router(lambda: db))
 api.include_router(products_router)
 api.include_router(adm_router)
 api.include_router(operations_router)

@@ -708,3 +708,66 @@ def test_overreceived_supplier_line_blocks_auto_order(isolated_database):
     assert proposal["data_quality"] == "DATI_INCOERENTI"
     assert proposal["esclusi"][0]["stato"] == "ANOMALIA"
     assert proposal["esclusi"][0]["anomalie_forniture"] == ["QUANTITA_ORDINE_INCOERENTE"]
+
+
+def test_italian_dated_native_sale_updates_freshness_watermark(isolated_database):
+    db = isolated_database
+    today = datetime.now(ZoneInfo("Europe/Rome")).date()
+
+    async def scenario():
+        await db.prodotti.insert_one({"id": "P", "codice": "P", "descrizione": "P",
+                                      "categoria": "ACCESSORI", "giacenza_negozio": 1})
+        await db.vendite.insert_one({"id": "italian-today", "codice": "P",
+                                     "data": today.strftime("%d/%m/%Y"), "quantita": 2,
+                                     "canale": "NEGOZIO", "sorgente": "MANUALE"})
+        return await server.auto_order()
+
+    proposal = asyncio.run(scenario())
+    row = next(row for row in proposal["righe"] + proposal["esclusi"] if row["codice"] == "P")
+    assert row["venduto_lungo"] == 2
+    assert proposal["source_watermarks"]["ultima_vendita_nativa"] == today.strftime("%d/%m/%Y")
+    assert proposal["data_quality"] == "DATI_AFFIDABILI"
+
+
+def test_saved_order_exports_preserve_supplier_date_and_original_planning(isolated_database):
+    import pdfplumber
+
+    db = isolated_database
+    order_day = datetime.now(ZoneInfo("Europe/Rome")).date() - timedelta(days=10)
+
+    async def seed():
+        await db.parametri.insert_one({"nome": "GIORNI_COPERTURA_TARGET", "valore": 30})
+        await db.ordini_fornitore.insert_one({
+            "id": "historic", "batch_key": "historic-order", "status": "COMPLETED",
+            "stato": "CONFERMATO", "ordinati": 1, "policy_version": "AUTO_ORDER_2",
+            "fornitore": "Fornitore originale", "data": order_day.isoformat() + "T12:00:00+02:00",
+            "data_riferimento_domanda": order_day.isoformat(),
+            "parametri_ordine": {"finestra_breve_gg": 10, "finestra_lunga_gg": 30,
+                               "peso_breve": .7, "peso_lungo": .3,
+                               "fattore_sicurezza": 1.15,
+                               "giorni_copertura_min": 7, "giorni_copertura_target": 14},
+        })
+        await db.ordini_fornitore_righe.insert_one({
+            "id": "historic-line", "batch_key": "historic-order", "riga": 1,
+            "codice": "P", "descrizione": "Prodotto", "categoria": "ACCESSORI",
+            "quantita": 10, "totale": 50.0,
+        })
+
+    asyncio.run(seed())
+    client = TestClient(server.app)
+    query = {"batch_key": "historic-order", "fornitore": "Fornitore diverso"}
+    pdf_response = client.get("/api/auto-order/pdf", params=query)
+    assert pdf_response.status_code == 200
+    with pdfplumber.open(io.BytesIO(pdf_response.content)) as pdf:
+        printed = " ".join(page.extract_text() or "" for page in pdf.pages)
+    assert "Fornitore originale" in printed
+    assert "Fornitore diverso" not in printed
+    assert order_day.strftime("%d/%m/%Y") in printed
+    assert "target 14gg" in printed
+    assert "target 30gg" not in printed
+
+    excel_response = client.get("/api/auto-order/excel", params=query)
+    assert excel_response.status_code == 200
+    sheet = openpyxl.load_workbook(io.BytesIO(excel_response.content), data_only=True)["Ordine fornitore"]
+    assert sheet["B2"].value == "Fornitore originale"
+    assert sheet["D2"].value.date() == order_day

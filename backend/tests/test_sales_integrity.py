@@ -4,6 +4,7 @@ import io
 import pytest
 from fastapi import HTTPException
 from mongomock_motor import AsyncMongoMockClient
+from pymongo.errors import DuplicateKeyError
 from starlette.datastructures import UploadFile
 
 from backend import server
@@ -25,13 +26,17 @@ def test_manual_sale_idempotency_decrements_stock_once(monkeypatch):
         second = await server.add_vendita(payload, "same-request")
         product = await database.prodotti.find_one({"codice": "P1"}, {"_id": 0})
         count = await database.vendite.count_documents({})
-        return first, second, product, count
+        movements = await database.inventory_movements.find({}, {"_id": 0}).to_list(None)
+        return first, second, product, count, movements
 
-    first, second, product, count = asyncio.run(scenario())
+    first, second, product, count, movements = asyncio.run(scenario())
     assert first["id"] == second["id"]
     assert product["giacenza_negozio"] == 8
     assert product["venduti_negozio"] == 2
     assert count == 1
+    assert len(movements) == 1
+    assert movements[0]["source"] == "VENDITA_MANUALE"
+    assert (movements[0]["delta"], movements[0]["balance_before"], movements[0]["balance_after"]) == (-2, 10, 8)
 
 
 def test_manual_sale_rejects_insufficient_stock_without_writes(monkeypatch):
@@ -57,6 +62,39 @@ def test_manual_sale_rejects_insufficient_stock_without_writes(monkeypatch):
     assert count == 0
 
 
+def test_manual_duplicate_key_race_checks_existing_payload(monkeypatch):
+    database = AsyncMongoMockClient()["manual_duplicate_payload_race"]
+    monkeypatch.setattr(server, "db", database)
+
+    async def scenario():
+        await database.prodotti.insert_one({
+            "id": "p1", "codice": "P1", "descrizione": "Prodotto",
+            "giacenza_negozio": 10, "venduti_negozio": 0,
+        })
+        collection_type = type(database.vendite)
+        original_insert = collection_type.insert_one
+
+        async def collided_insert(collection, document, *args, **kwargs):
+            if collection.name == "vendite":
+                original = {**document, "id": "winning-sale", "quantita": 1,
+                            "request_fingerprint": "different-request"}
+                await original_insert(collection, original)
+                raise DuplicateKeyError("duplicate key")
+            return await original_insert(collection, document, *args, **kwargs)
+
+        monkeypatch.setattr(collection_type, "insert_one", collided_insert)
+        with pytest.raises(HTTPException) as caught:
+            await server.add_vendita(server.VenditaIn(
+                data="2026-10-18", codice="P1", quantita=2, importo=12,
+            ), "manual-race-key-001")
+        product = await database.prodotti.find_one({"codice": "P1"})
+        return caught.value, product
+
+    error, product = asyncio.run(scenario())
+    assert error.status_code == 409
+    assert product["giacenza_negozio"] == 10
+
+
 def test_pos_batch_is_atomic_and_idempotent(monkeypatch):
     database = AsyncMongoMockClient()["pos_batch_atomicity"]
     monkeypatch.setattr(server, "db", database)
@@ -80,6 +118,7 @@ def test_pos_batch_is_atomic_and_idempotent(monkeypatch):
             "product": await database.prodotti.find_one({"codice": "P1"}, {"_id": 0}),
             "sales": await database.vendite.count_documents({}),
             "cash": await database.cassa.count_documents({}),
+            "movements": await database.inventory_movements.count_documents({}),
         }
         await database.prodotti.update_one({"codice": "P2"}, {"$set": {"giacenza_negozio": 1}})
         first = await server.vendita_cassa_rapida(body)
@@ -89,6 +128,7 @@ def test_pos_batch_is_atomic_and_idempotent(monkeypatch):
     failed, first, second, product, sales, cash = asyncio.run(scenario())
     assert failed["product"]["giacenza_negozio"] == 3
     assert failed["sales"] == failed["cash"] == 0
+    assert failed["movements"] == 0
     assert first["id"] == second["id"]
     assert first["totale"] == 6.5
     assert product["giacenza_negozio"] == 2
@@ -124,6 +164,51 @@ def test_pos_batch_rejects_idempotency_key_reuse_with_different_payload(monkeypa
     assert error.status_code == 409
     assert product["giacenza_negozio"] == 4
     assert count == 1
+
+
+def test_pos_retry_uses_original_request_after_catalog_price_changes(monkeypatch):
+    database = AsyncMongoMockClient()["pos_price_change_replay"]
+    monkeypatch.setattr(server, "db", database)
+
+    async def scenario():
+        await database.prodotti.insert_one({
+            "id": "p1", "codice": "P1", "descrizione": "Uno", "prezzo": 2,
+            "giacenza_negozio": 5, "venduti_negozio": 0,
+        })
+        body = server.CassaRapidaIn(
+            data="2026-10-18T16:00:00Z", idempotency_key="pos-price-replay-001",
+            righe=[{"codice": "P1", "quantita": 1}],
+        )
+        first = await server.vendita_cassa_rapida(body)
+        await database.prodotti.update_one({"codice": "P1"}, {"$set": {"prezzo": 3}})
+        replay = await server.vendita_cassa_rapida(body)
+        return first, replay, await database.vendite.count_documents({})
+
+    first, replay, count = asyncio.run(scenario())
+    assert first["id"] == replay["id"]
+    assert first["totale"] == replay["totale"] == 2
+    assert count == 1
+
+
+def test_pos_cash_entry_cannot_be_deleted_outside_batch_undo(monkeypatch):
+    database = AsyncMongoMockClient()["pos_cash_entry_guard"]
+    monkeypatch.setattr(server, "db", database)
+
+    async def scenario():
+        await database.prodotti.insert_one({
+            "id": "p1", "codice": "P1", "descrizione": "Uno", "prezzo": 2,
+            "giacenza_negozio": 5, "venduti_negozio": 0,
+        })
+        batch = await server.vendita_cassa_rapida(server.CassaRapidaIn(
+            data="2026-10-18T16:00:00Z", righe=[{"codice": "P1", "quantita": 1}],
+        ))
+        with pytest.raises(HTTPException) as caught:
+            await server.del_cassa(batch["movimento_cassa_id"])
+        return caught.value, await database.cassa.count_documents({}), await database.vendite.count_documents({})
+
+    error, cash_count, sales_count = asyncio.run(scenario())
+    assert error.status_code == 409
+    assert cash_count == sales_count == 1
 
 
 def test_pos_electronic_balance_and_cancellation_are_consistent(monkeypatch):

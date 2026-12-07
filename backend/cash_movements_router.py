@@ -343,7 +343,9 @@ def create_cash_movements_router(
             kwargs = session_kwargs(session)
             await vending_cash_balance(session)
             existing = await database.prelievi_vending.find_one({"id": m_id}, {"_id": 0}, **kwargs)
-            await database.prelievi_vending.delete_one({"id": m_id}, **kwargs)
+            deletion = await database.prelievi_vending.delete_one({"id": m_id}, **kwargs)
+            if existing and deletion.deleted_count != 1:
+                raise HTTPException(409, "Prelievo già annullato")
             if existing:
                 try:
                     await adjust_vending_cash_balance(float(existing.get("importo") or 0), session=session)
@@ -483,6 +485,15 @@ def create_cash_movements_router(
     async def del_cassa(m_id: str):
         database = get_database()
         existing = await database.cassa.find_one({"id": m_id}, {"_id": 0})
+        if existing and existing.get("batch_id"):
+            batch = await database.cassa_rapida_batches.find_one(
+                {"id": existing["batch_id"]}, {"_id": 0, "id": 1}
+            )
+            if batch:
+                raise HTTPException(
+                    409,
+                    "Movimento collegato a Cassa Rapida: annulla la vendita dal relativo batch",
+                )
         await database.cassa.delete_one({"id": m_id})
         if existing:
             await record_audit_event(

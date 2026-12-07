@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 from mongomock_motor import AsyncMongoMockClient
 from pymongo.errors import DuplicateKeyError
 from starlette.datastructures import UploadFile
@@ -24,6 +25,150 @@ def fresh_db(monkeypatch):
     database = AsyncMongoMockClient()["vending_cash_test"]
     monkeypatch.setattr(server, "db", database)
     return database
+
+
+def test_csv_undo_restores_all_rows_after_late_cas_conflict(monkeypatch):
+    database = fresh_db(monkeypatch)
+
+    async def scenario():
+        batch_id = "csv-undo-cas-batch"
+        await database.vendite_bulk_imports.insert_one({
+            "id": batch_id, "sorgente": "CSV_VENDING", "status": "active", "inseriti": 2,
+        })
+        for index in (1, 2):
+            code, column_id = f"P{index}", f"column-{index}"
+            await database.prodotti.insert_one({
+                "id": f"product-{index}", "codice": code,
+                "giacenza_vending": 4, "venduti_vending": 1,
+            })
+            await database.vending.insert_one({
+                "id": column_id, "colonna": f"A0{index}", "codice": code,
+                "giacenza": 4,
+            })
+            await database.vendite.insert_one({
+                "id": f"sale-{index}", "batch_id": batch_id,
+                "sorgente": "CSV_VENDING", "codice": code,
+                "colonna": f"A0{index}", "quantita": 1,
+                "importo": 2.0, "pagamento": "POS",
+                "undo_meta": {
+                    "product_stock_adjusted": True,
+                    "vending_stock_decremented": True,
+                    "vending_column_id": column_id,
+                },
+            })
+        collection_type = type(database.vending)
+        original_update = collection_type.update_one
+
+        async def late_cas_conflict(collection, query, update, *args, **kwargs):
+            if collection.name == "vending" and query.get("id") == "column-2" and "$inc" in update:
+                return SimpleNamespace(modified_count=0)
+            return await original_update(collection, query, update, *args, **kwargs)
+
+        monkeypatch.setattr(collection_type, "update_one", late_cas_conflict)
+        with pytest.raises(HTTPException) as caught:
+            await server.annulla_csv_vending(batch_id)
+        sales = await database.vendite.count_documents({"batch_id": batch_id})
+        stocks = [
+            (await database.vending.find_one({"id": f"column-{i}"}))["giacenza"]
+            for i in (1, 2)
+        ]
+        batch = await database.vendite_bulk_imports.find_one({"id": batch_id})
+        movements = await database.inventory_movements.count_documents({})
+        return caught.value, sales, stocks, batch["status"], movements
+
+    error, sales, stocks, status, movements = asyncio.run(scenario())
+    assert error.status_code == 500
+    assert sales == 2
+    assert stocks == [4, 4]
+    assert status == "active"
+    assert movements == 0
+
+
+def test_csv_undo_requires_transactions_on_real_standalone_database(monkeypatch):
+    database = fresh_db(monkeypatch)
+
+    class StandaloneDatabase:
+        # Forward storage to mongomock while exposing the delegate type of a
+        # real standalone MongoDB database to the CSV safety gate.
+        delegate = object()
+
+        def __getattr__(self, name):
+            return getattr(database, name)
+
+    monkeypatch.setattr(server, "db", StandaloneDatabase())
+
+    async def scenario():
+        await database.vendite_bulk_imports.insert_one({
+            "id": "no-transaction-batch", "sorgente": "CSV_VENDING",
+            "status": "active", "inseriti": 1,
+        })
+        await database.prodotti.insert_one({
+            "id": "product", "codice": "P1", "venduti_vending": 1,
+        })
+        await database.vending.insert_one({
+            "id": "column", "colonna": "A01", "codice": "P1", "giacenza": 4,
+        })
+        await database.vendite.insert_one({
+            "id": "sale", "batch_id": "no-transaction-batch",
+            "sorgente": "CSV_VENDING", "codice": "P1", "colonna": "A01",
+            "quantita": 1, "importo": 2.0, "pagamento": "POS",
+            "undo_meta": {
+                "product_stock_adjusted": True,
+                "vending_stock_decremented": True,
+                "vending_column_id": "column",
+            },
+        })
+        with pytest.raises(HTTPException) as caught:
+            await server.annulla_csv_vending("no-transaction-batch")
+        batch = await database.vendite_bulk_imports.find_one({"id": "no-transaction-batch"})
+        product = await database.prodotti.find_one({"codice": "P1"})
+        column = await database.vending.find_one({"id": "column"})
+        return caught.value, batch, product, column, await database.vendite.count_documents({})
+
+    error, batch, product, column, sales_count = asyncio.run(scenario())
+    assert error.status_code == 503
+    assert "transazioni MongoDB" in error.detail
+    assert batch["status"] == "active"
+    assert product["venduti_vending"] == 1
+    assert column["giacenza"] == 4
+    assert sales_count == 1
+
+
+def test_concurrent_withdrawal_deletion_credits_cash_once(monkeypatch):
+    database = fresh_db(monkeypatch)
+
+    async def scenario():
+        await database.cassa_vending_stato.insert_one({"id": "saldo", "giacenza": 80.0})
+        await database.prelievi_vending.insert_one({
+            "id": "withdrawal", "data": "2026-10-18", "importo": 20.0,
+        })
+        collection_type = type(database.prelievi_vending)
+        original_find = collection_type.find_one
+        ready = asyncio.Event()
+        arrivals = 0
+
+        async def overlap_reads(collection, *args, **kwargs):
+            nonlocal arrivals
+            result = await original_find(collection, *args, **kwargs)
+            if collection.name == "prelievi_vending" and args and args[0] == {"id": "withdrawal"}:
+                arrivals += 1
+                if arrivals == 2:
+                    ready.set()
+                await ready.wait()
+            return result
+
+        monkeypatch.setattr(collection_type, "find_one", overlap_reads)
+        results = await asyncio.gather(
+            server.del_prelievo_vending("withdrawal"),
+            server.del_prelievo_vending("withdrawal"),
+            return_exceptions=True,
+        )
+        balance = await database.cassa_vending_stato.find_one({"id": "saldo"})
+        return results, balance["giacenza"]
+
+    results, balance = asyncio.run(scenario())
+    assert sum(isinstance(result, HTTPException) and result.status_code == 409 for result in results) == 1
+    assert balance == 100.0
 
 
 def test_missing_cash_state_is_initialized_from_accounting(monkeypatch):
@@ -551,7 +696,7 @@ def test_minute_compatibility_keeps_newest_additional_sale(monkeypatch):
     assert preview["vendite"][0]["data"] == "2026-10-07T23:58:50"
 
 
-def test_sales_before_stock_snapshot_are_recorded_without_decrement(monkeypatch):
+def test_sales_before_physical_stock_snapshot_are_blocked_without_writes(monkeypatch):
     database = fresh_db(monkeypatch)
     raw = (
         "Data;Nome prodotto;Prezzo;Colonna;Codice AAMS;Categoria;Pagamento\n"
@@ -568,22 +713,29 @@ def test_sales_before_stock_snapshot_are_recorded_without_decrement(monkeypatch)
             "id": "column-1", "colonna": "B02", "codice": "AMMS1001", "giacenza": 5,
             # 08:00 UTC = 10:00 Europe/Rome in ottobre.
             "giacenza_aggiornata_il": "2026-10-04T08:00:00+00:00",
+            "giacenza_sorgente": "CORREZIONE_MANUALE",
         })
-        result = await server.import_csv_vending(UploadFile(filename="mixed.csv", file=io.BytesIO(raw.encode())))
+        preview = await server.preview_csv_vending(UploadFile(filename="mixed.csv", file=io.BytesIO(raw.encode())))
+        try:
+            await server.import_csv_vending(UploadFile(filename="mixed.csv", file=io.BytesIO(raw.encode())))
+        except HTTPException as error:
+            status = error.status_code
+        else:
+            status = None
         column = await database.vending.find_one({"id": "column-1"}, {"_id": 0})
         sales = await database.vendite.find({"sorgente": "CSV_VENDING"}).sort("data", 1).to_list(10)
-        return result, column, sales
+        return preview, status, column, sales
 
-    result, column, sales = asyncio.run(scenario())
+    preview, status, column, sales = asyncio.run(scenario())
 
-    assert result["inseriti"] == 2
-    assert result["righe_gia_comprese_nella_giacenza"] == 1
-    assert result["righe_da_scalare"] == 1
-    assert column["giacenza"] == 4
-    assert [sale["stock_effect_applied"] for sale in sales] == [False, True]
+    assert preview["importabile"] is False
+    assert preview["colonne_vendite_precedenti_alla_giacenza"] == ["B02"]
+    assert status == 409
+    assert column["giacenza"] == 5
+    assert sales == []
 
 
-def test_restored_backup_time_is_used_when_legacy_columns_have_no_timestamp(monkeypatch):
+def test_restored_backup_time_does_not_prove_legacy_sale_was_subtracted(monkeypatch):
     database = fresh_db(monkeypatch)
     rows = [
         {"data": "2026-10-07T22:00:00", "colonna": "A01"},
@@ -602,8 +754,9 @@ def test_restored_backup_time_is_used_when_legacy_columns_have_no_timestamp(monk
 
     summary = asyncio.run(scenario())
 
-    assert summary["importabile"] is True
-    assert summary["righe_gia_comprese_nella_giacenza"] == 1
+    assert summary["importabile"] is False
+    assert summary["colonne_riferimento_giacenza_ambiguo"] == ["A01"]
+    assert summary["righe_gia_comprese_nella_giacenza"] == 0
     assert summary["righe_da_scalare"] == 1
     assert [row["scala_giacenza"] for row in rows] == [False, True]
 
@@ -634,6 +787,42 @@ def test_csv_import_is_blocked_instead_of_clipping_stock_to_zero(monkeypatch):
     assert error is not None
     assert getattr(error, "status_code", None) == 409
     assert column["giacenza"] == 1
+    assert sales == []
+
+
+@pytest.mark.parametrize("source", ["RICARICA", "RICARICA_COMPLETA", "BACKUP_FILE_RIPRISTINATO", "IMPORT_EXCEL", None])
+def test_csv_before_incremental_or_restored_snapshot_requires_physical_check(monkeypatch, source):
+    database = fresh_db(monkeypatch)
+    raw = (
+        "Data;Nome prodotto;Prezzo;Colonna;Codice AAMS;Categoria;Pagamento\n"
+        "04/10/2026 09:00;PRODOTTO;5,8;1-B02;1001;Sigarette;Carte\n"
+    )
+
+    async def scenario():
+        await database.vending.insert_one({
+            "id": "column-1", "colonna": "B02", "codice": "AMMS1001", "giacenza": 5,
+            "giacenza_aggiornata_il": "2026-10-04T08:00:00+00:00",
+            "giacenza_sorgente": source,
+        })
+        preview = await server.preview_csv_vending(
+            UploadFile(filename="late.csv", file=io.BytesIO(raw.encode())))
+        try:
+            await server.import_csv_vending(
+                UploadFile(filename="late.csv", file=io.BytesIO(raw.encode())))
+        except Exception as exc:
+            error = exc
+        else:
+            error = None
+        column = await database.vending.find_one({"id": "column-1"}, {"_id": 0})
+        sales = await database.vendite.find({}).to_list(10)
+        return preview, error, column, sales
+
+    preview, error, column, sales = asyncio.run(scenario())
+    assert preview["importabile"] is False
+    assert preview["colonne_riferimento_giacenza_ambiguo"] == ["B02"]
+    assert error.status_code == 409
+    assert "giacenza fisica" in error.detail
+    assert column["giacenza"] == 5
     assert sales == []
 
 

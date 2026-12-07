@@ -511,7 +511,12 @@ def create_dashboard_router(
 
         db = get_database()
         last_day = None
-        async for row in db.vendite.find({}, {"_id": 0, "data": 1}):
+        async for row in db.vendite.find({}, {"_id": 0, "data": 1, "importo": 1, "quantita": 1}):
+            try:
+                decimal_money(row.get("importo") or 0)
+                int(row.get("quantita") or 0)
+            except (TypeError, ValueError):
+                continue
             day = parse_sale_date(row.get("data"))
             if day and (last_day is None or day > last_day):
                 last_day = day

@@ -24,6 +24,29 @@ from backend.auto_order_3_operational import (
 from backend.auto_order_router import AutoOrderConfermaIn, AutoOrderRigaIn
 
 
+def test_31_excess_requires_explicit_confirmation_and_is_recorded():
+    ao = fixture_ao(righe=[{
+        "codice": "P", "descrizione": "P", "prezzo": 5, "lotto_ordine": 10,
+        "giacenza_negozio": 0, "qta_da_ordinare": 10,
+    }], esclusi=[])
+    comparison = {"rows": [{
+        "codice": "P", "quantita_suggerita": 20,
+        "qualita_previsione": "OSSERVABILE", "anomalie": [],
+    }]}
+    requested = [AutoOrderRigaIn(codice="P", quantita=30)]
+    with pytest.raises(HTTPException) as blocked:
+        select_operational_rows(ao, comparison, requested, lambda price, qty: price * qty)
+    assert blocked.value.status_code == 422
+    rows = select_operational_rows(ao, comparison, requested, lambda price, qty: price * qty,
+                                   allow_excess=True)
+    assert rows[0]["qta_da_ordinare"] == 30
+    assert rows[0]["quantita_3_1_massima"] == 20
+    assert rows[0]["quantita_superiore_confermata"] is True
+    with pytest.raises(HTTPException):
+        select_operational_rows(ao, comparison, [AutoOrderRigaIn(codice="P", quantita=25)],
+                                lambda price, qty: price * qty, allow_excess=True)
+
+
 def fixture_ao(**changes):
     base = {
         "snapshot_key": "auto-order:old",
@@ -109,6 +132,24 @@ def test_31_selector_allows_verified_supplementary_order_not_unbounded_override(
         with pytest.raises(HTTPException) as err:
             select_operational_rows(ao, comparison, [AutoOrderRigaIn(codice="P", quantita=quantity)], lambda p, q: p*q)
         assert err.value.status_code == 422
+
+
+def test_31_selector_allows_explicit_manual_product_without_forecast_quantity():
+    ao = fixture_ao(esclusi=[{**fixture_ao()["esclusi"][0], "quantita_in_arrivo": 0}])
+    comparison = fixture_comparison(rows=[{**fixture_comparison()["rows"][0], "quantita_suggerita": 0}])
+    with pytest.raises(HTTPException):
+        select_operational_rows(ao, comparison, [AutoOrderRigaIn(codice="P", quantita=10)], lambda p, q: p*q)
+    rows = select_operational_rows(
+        ao, comparison, [AutoOrderRigaIn(codice="P", quantita=20, aggiunto_manualmente=True)],
+        lambda p, q: p*q,
+    )
+    assert rows[0]["qta_da_ordinare"] == 20
+    assert rows[0]["aggiunto_manualmente"] is True
+    comparison["rows"][0]["qualita_previsione"] = "STORICO INSUFFICIENTE"
+    assert select_operational_rows(ao, comparison, [AutoOrderRigaIn(codice="P", quantita=10, aggiunto_manualmente=True)], lambda p, q: p*q)[0]["qta_da_ordinare"] == 10
+    assert select_operational_rows(ao, {"rows": []}, [AutoOrderRigaIn(codice="P", quantita=10, aggiunto_manualmente=True)], lambda p, q: p*q)[0]["qta_da_ordinare"] == 10
+    with pytest.raises(HTTPException):
+        select_operational_rows(ao, comparison, [AutoOrderRigaIn(codice="P", quantita=7, aggiunto_manualmente=True)], lambda p, q: p*q)
 
 
 def test_31_selector_rejects_anomalies_low_quality_and_duplicate_products():
@@ -337,3 +378,43 @@ def test_friday_calendar_is_enforced_for_31_order_and_saved_without_client_date(
 
     result = asyncio.run(exercise())
     assert result["status"] == "COMPLETED"
+
+
+def test_fixed_lead_order_records_predicted_delivery_without_client_date(isolated_database):
+    db = isolated_database
+    today = datetime.now(ZoneInfo("Europe/Rome")).date()
+
+    async def exercise():
+        await db.ordini_fornitore.create_index("batch_key", unique=True)
+        await db.prodotti.insert_one({
+            "id": "fixed-product", "codice": "P", "descrizione": "P",
+            "categoria": "SIGARETTE", "prezzo": 5, "giacenza_negozio": 0,
+        })
+        await db.parametri.insert_many([
+            {"nome": "AUTO_ORDER_3_1_ENABLED", "valore": 1},
+            {"nome": "AUTO_ORDER_LEAD_TIME_GG", "valore": 3},
+            {"nome": "AUTO_ORDER_REVIEW_PERIOD_GG", "valore": 7},
+        ])
+        await db.vendite.insert_many([
+            {"id": f"fixed-{n}", "codice": "P",
+             "data": (today - timedelta(days=n)).isoformat() + "T12:00:00",
+             "quantita": 2, "canale": "NEGOZIO", "sorgente": "MANUALE"}
+            for n in range(90)
+        ])
+        ao = await server.auto_order()
+        comparison = await server.auto_order_module["build_comparison"](ao)
+        assert comparison["operational_ready"]
+        quantity = comparison["rows"][0]["quantita_suggerita"]
+        saved = await server.conferma_auto_order(AutoOrderConfermaIn(
+            policy_version=POLICY_31, snapshot_key=ao["snapshot_key"],
+            policy_snapshot_key=comparison["policy_snapshot_key"],
+            righe=[AutoOrderRigaIn(codice="P", quantita=quantity)],
+            idempotency_key="fixed-lead-date", fornitore="Fornitore originale",
+        ))
+        line = await db.ordini_fornitore_righe.find_one({"batch_key": saved["batch_key"]})
+        return saved, line
+
+    saved, line = asyncio.run(exercise())
+    expected = (today + timedelta(days=3)).isoformat()
+    assert saved["data_consegna_prevista"] == expected
+    assert line["data_consegna_prevista"] == expected

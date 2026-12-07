@@ -7,7 +7,7 @@ jest.mock("../components/Layout", () => ({ children, title }) => (
 
 jest.mock("../lib/api", () => ({
   API: "/api",
-  api: { get: jest.fn(), post: jest.fn(), patch: jest.fn() },
+  api: { get: jest.fn(), post: jest.fn(), patch: jest.fn(), put: jest.fn() },
   apiErrorMessage: (_error, fallback) => fallback,
 }));
 
@@ -92,6 +92,7 @@ beforeEach(async () => {
   global.IS_REACT_ACT_ENVIRONMENT = true;
   api.get.mockResolvedValue({ data: response });
   api.post.mockResolvedValue({ data: { ordinati: 2, duplicate: false } });
+  api.put.mockResolvedValue({ data: { nome: "GIORNI_COPERTURA_TARGET", valore: 21 } });
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -111,6 +112,15 @@ test("presenta il ciclo operativo senza import Excel obbligatorio", () => {
   expect(container.textContent).not.toContain("Import Excel");
   expect(container.querySelector('[data-testid="ao-pdf"]')).not.toBeNull();
   expect(container.querySelector('[data-testid="ao-excel"]')).not.toBeNull();
+});
+
+test("spiega il periodo dopo la consegna e lo salva prima del ricalcolo", async () => {
+  expect(container.textContent).toContain("Quanti giorni vuoi coprire dopo la consegna?");
+  const input = container.querySelector('[data-testid="ao-coverage-days"]');
+  await write(input, "21");
+  await act(async () => container.querySelector('[data-testid="ao-save-coverage"]').click());
+  expect(api.put).toHaveBeenCalledWith("/parametri/GIORNI_COPERTURA_TARGET", { valore: 21 });
+  expect(api.get.mock.calls.filter(([url]) => url === "/auto-order").length).toBe(2);
 });
 
 test("mostra il confronto 3.0 in sola lettura senza sostituire la conferma 2.0", async () => {
@@ -308,6 +318,77 @@ test("una quantità frazionaria blocca la conferma senza arrotondamenti silenzio
   expect(container.querySelector('[role="alert"]').textContent).toContain("Quantità non valide");
 });
 
+test("3.1 chiede conferma delle quantità superiori e invia la deroga al salvataggio", async () => {
+  const forecast = {
+    mode: "CONFRONTO_SENZA_CONFERMA", operational_ready: true,
+    policy_snapshot_key: "snapshot-excess", native_history_days: 90,
+    summary: { stockout_risk: 0, supplementary_orders: 0, already_on_order: 0, vending_refills: 0 },
+    rows: [{ codice: "AUTO1", quantita_suggerita: 10, qualita_previsione: "OSSERVABILE", anomalie: [] }],
+  };
+  api.get.mockImplementation(url => Promise.resolve({ data: url === "/auto-order/confronto" ? forecast : url === "/auto-order" ? response : [] }));
+  await act(async () => container.querySelector('[data-testid="ao-refresh"]').click());
+  await act(async () => container.querySelector('[data-testid="ao-use-3-1"]').click());
+  await write(container.querySelector('[data-testid="ao-quantity-AUTO1"]'), "12");
+  expect(container.querySelector('[data-testid="ao-conferma"]').disabled).toBe(false);
+  expect(container.textContent).toContain("quantità superiori alla proposta 3.1");
+  await act(async () => container.querySelector('[data-testid="ao-conferma"]').click());
+  const submit = [...container.querySelectorAll("button")].find(button => button.textContent === "Crea ordine fornitore");
+  expect(submit.disabled).toBe(true);
+  expect(container.textContent).toContain("10 → 12");
+  await act(async () => container.querySelector('[data-testid="ao-acknowledge-excess"]').click());
+  expect(submit.disabled).toBe(false);
+  await act(async () => submit.click());
+  expect(api.post).toHaveBeenCalledWith("/auto-order/conferma", expect.objectContaining({
+    conferma_quantita_superiori: true,
+    righe: [{ codice: "AUTO1", quantita: 12 }],
+  }));
+});
+
+test("3.1 non segnala come errore una proposta valida oltre il limite 2.0 e permette aggiunte manuali", async () => {
+  const forecast = {
+    mode: "CONFRONTO_SENZA_CONFERMA", operational_ready: true,
+    policy_snapshot_key: "snapshot-manual", native_history_days: 90,
+    summary: { pieces_2: 5, pieces_3: 20 },
+    rows: [
+      { codice: "AUTO1", quantita_suggerita: 20, qualita_previsione: "OSSERVABILE", anomalie: [] },
+      { codice: "AMMS100", quantita_suggerita: 0, qualita_previsione: "OSSERVABILE", anomalie: [] },
+    ],
+  };
+  api.get.mockImplementation(url => Promise.resolve({ data: url === "/auto-order/confronto" ? forecast : url === "/auto-order" ? {
+    ...response, righe: [{ ...automaticProduct, lotto_ordine: 10, quantita_integrativa_massima: 10 }],
+  } : [] }));
+  await act(async () => container.querySelector('[data-testid="ao-refresh"]').click());
+  expect(container.querySelector('[data-testid="ao-toggle-planning"]').getAttribute("aria-expanded")).toBe("false");
+  expect(document.getElementById("ao-planning-content").hidden).toBe(true);
+  await act(async () => container.querySelector('[data-testid="ao-toggle-planning"]').click());
+  expect(document.getElementById("ao-planning-content").hidden).toBe(false);
+  await act(async () => container.querySelector('[data-testid="ao-use-3-1"]').click());
+  expect(container.querySelector('[data-testid="ao-quantity-AUTO1"]').value).toBe("20");
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(container.querySelector('[data-testid="ao-conferma"]').disabled).toBe(false);
+
+  await write(container.querySelector('[data-testid="ao-add-product"]'), "AMMS100");
+  const result = container.querySelector('[data-testid="ao-product-result-AMMS100"]');
+  expect(result.disabled).toBe(false);
+  await act(async () => result.click());
+  await act(async () => container.querySelector('[data-testid="ao-add-product-btn"]').click());
+  expect(container.querySelector('[data-testid="ao-quantity-AMMS100"]').value).toBe("10");
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  const prompt = jest.spyOn(window, "prompt").mockReturnValue("Fornitore test");
+  const open = jest.spyOn(window, "open").mockImplementation(() => null);
+  await act(async () => container.querySelector('[data-testid="ao-pdf"]').click());
+  expect(JSON.parse(new URL(open.mock.calls[0][0], "https://example.test").searchParams.get("selezione")))
+    .toContainEqual({ codice: "AMMS100", quantita: 10, aggiunto_manualmente: true });
+  prompt.mockRestore();
+  open.mockRestore();
+  await act(async () => container.querySelector('[data-testid="ao-conferma"]').click());
+  const confirm = [...container.querySelectorAll("button")].find(button => button.textContent === "Crea ordine fornitore");
+  await act(async () => confirm.click());
+  expect(api.post).toHaveBeenCalledWith("/auto-order/conferma", expect.objectContaining({
+    righe: [{ codice: "AUTO1", quantita: 20 }, { codice: "AMMS100", quantita: 10, aggiunto_manualmente: true }],
+  }));
+});
+
 test("la conferma invia lo snapshot usato per la proposta", async () => {
   await act(async () => container.querySelector('[data-testid="ao-conferma"]').click());
   const confirm = [...container.querySelectorAll("button")].find(button => button.textContent === "Crea ordine fornitore");
@@ -432,6 +513,32 @@ test("3.1 senza parametri validi resta disabilitato e mantiene fallback 2.0", as
   expect(container.querySelector('[data-testid="ao-use-2"]').getAttribute("aria-pressed")).toBe("true");
   expect(container.querySelector('[data-testid="ao-quantity-AUTO1"]').value).toBe("5");
   expect(container.textContent).toContain("Configurare il lead time reale del fornitore");
+});
+
+
+test("2.0 resta iniziale e 3.1 con lead fisso mostra la consegna prevista", async () => {
+  const forecast = {
+    mode: "CONFRONTO_SENZA_CONFERMA", operational_ready: true,
+    policy_snapshot_key: "auto-order-3-1:fixed-lead",
+    native_history_days: 90, operational_blockers: [],
+    summary: { pieces_2: 5, pieces_3: 3 },
+    rows: [{
+      codice: "AUTO1", quantita_suggerita: 3,
+      qualita_previsione: "OSSERVABILE", anomalie: [],
+      supplier_delivery_date: "2026-11-23",
+    }],
+  };
+  api.get.mockImplementation(url => Promise.resolve({ data: url === "/auto-order/confronto"
+    ? forecast : url === "/auto-order" ? response : [] }));
+  await act(async () => container.querySelector('[data-testid="ao-refresh"]').click());
+  expect(container.querySelector('[data-testid="ao-use-2"]').getAttribute("aria-pressed")).toBe("true");
+  expect(container.querySelector('[data-testid="ao-quantity-AUTO1"]').value).toBe("5");
+  await act(async () => container.querySelector('[data-testid="ao-use-3-1"]').click());
+  await act(async () => container.querySelector('[data-testid="ao-conferma"]').click());
+  const deliveryInput = [...container.querySelectorAll('input[type="date"]')]
+    .find(element => element.value === "2026-11-23");
+  expect(deliveryInput).toBeDefined();
+  expect(deliveryInput.readOnly).toBe(false);
 });
 
 

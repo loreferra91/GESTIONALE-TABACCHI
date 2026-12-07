@@ -20,17 +20,20 @@ try:
     from .auto_order_3_operational import POLICY_2, POLICY_31, readiness, policy_snapshot, select_operational_rows
     from .forecasting.demand_models import NativeSalesAccumulator
     from .forecasting.legacy_vending import LegacyVendingReconciler
+    from .inventory_ledger import reconcile_location
 except ImportError:  # pragma: no cover
     from auto_order_planning import ROME, commercial_day, is_orderable_product, pending_by_code, projected_shortage, reconcile_sales, rounded_order_quantity
     from auto_order_3_service import compare_policies
     from auto_order_3_operational import POLICY_2, POLICY_31, readiness, policy_snapshot, select_operational_rows
     from forecasting.demand_models import NativeSalesAccumulator
     from forecasting.legacy_vending import LegacyVendingReconciler
+    from inventory_ledger import reconcile_location
 
 
 class AutoOrderRigaIn(BaseModel):
     codice: str
     quantita: int = Field(gt=0, le=100000)
+    aggiunto_manualmente: bool = False
 
 
 class AutoOrderConfermaIn(BaseModel):
@@ -42,6 +45,7 @@ class AutoOrderConfermaIn(BaseModel):
     righe: Optional[List[AutoOrderRigaIn]] = None
     conferma_dati_parziali: bool = False
     motivo_deroga: Optional[str] = Field(default=None, max_length=500)
+    conferma_quantita_superiori: bool = False
     policy_version: str = POLICY_2
     policy_snapshot_key: Optional[str] = None
 
@@ -64,7 +68,7 @@ class ScortaMinimaNegozioIn(BaseModel):
 
 def relevant_auto_order_params(params: Dict[str, Any]) -> Dict[str, Any]:
     names = {
-        "GIORNI_COPERTURA_MIN", "GIORNI_COPERTURA_TARGET",
+        "GIORNI_COPERTURA_MIN", "GIORNI_COPERTURA_TARGET", "AUTO_ORDER_ML_ENABLED",
         "AUTO_ORDER_FINESTRA_BREVE_GG", "AUTO_ORDER_FINESTRA_LUNGA_GG",
         "AUTO_ORDER_PESO_BREVE", "AUTO_ORDER_FATTORE_SICUREZZA",
         "AUTO_ORDER_LEAD_TIME_GG", "AUTO_ORDER_REVIEW_PERIOD_GG",
@@ -352,8 +356,6 @@ def create_auto_order_router(
             except ValueError:
                 return None
 
-        available_dates = [value for value in (parsed_date(latest_app), parsed_date(latest_csv)) if value]
-        latest_sale_day = max((commercial_day(value) for value in available_dates), default=None)
         reference_day = datetime.now(ROME).date()
 
         def sales_pipeline(days: int) -> List[Dict[str, Any]]:
@@ -405,6 +407,22 @@ def create_auto_order_router(
             db.vendite.aggregate(daily_pipeline).to_list(None),
         )
         apply_vending_stock(prodotti, vending_totals)
+
+        # The daily pipeline also includes native records with Italian dates.
+        # Use them for freshness and watermarks as well as demand totals.
+        latest_by_source = {"app": (commercial_day(parsed_date(latest_app)), (latest_app or {}).get("data")),
+                            "csv": (commercial_day(parsed_date(latest_csv)), (latest_csv or {}).get("data"))}
+        for sale in app_daily:
+            key = sale.get("_id") or {}
+            if not isinstance(key, dict):
+                continue
+            day = commercial_day(key.get("day"))
+            if day is None or day > reference_day:
+                continue
+            source = "csv" if str(key.get("sorgente") or "").upper() == "CSV_VENDING" else "app"
+            if latest_by_source[source][0] is None or day > latest_by_source[source][0]:
+                latest_by_source[source] = (day, key.get("day"))
+        latest_sale_day = max((entry[0] for entry in latest_by_source.values() if entry[0]), default=None)
 
         def totals(rows: List[Dict[str, Any]]) -> Dict[str, int]:
             return {row["_id"]: int(row.get("tot", 0) or 0) for row in rows if row.get("_id") is not None}
@@ -694,8 +712,8 @@ def create_auto_order_router(
         n_anomalie_stock = sum(1 for row in [*proposte, *esclusi] if row["giacenza_negozio"] < 0)
         n_anomalie_forniture = sum(1 for row in [*proposte, *esclusi] if row["anomalie_forniture"])
         watermarks = {
-            "ultima_vendita_nativa": (latest_app or {}).get("data"),
-            "ultima_vendita_csv_vending": (latest_csv or {}).get("data"),
+            "ultima_vendita_nativa": latest_by_source["app"][1],
+            "ultima_vendita_csv_vending": latest_by_source["csv"][1],
             "ultima_ricezione_merce": (latest_receipt or {}).get("completed_at"),
             "ultima_riconciliazione": datetime.now(timezone.utc).isoformat(),
         }
@@ -767,7 +785,7 @@ def create_auto_order_router(
             reconciler.add(document)
 
         columns = await db.vending.find(
-            {}, {"_id": 0, "codice": 1, "colonna": 1, "capacita_max": 1}
+            {}, {"_id": 0, "id": 1, "codice": 1, "colonna": 1, "capacita_max": 1}
         ).to_list(None)
         ledger = []
         if reconciler.legacy:
@@ -809,6 +827,28 @@ def create_auto_order_router(
         }
         result = compare_policies(active, collector)
         result["legacy_vending_reconciliation"] = reconciliation
+        # A covered ledger with a gap makes the 3.1 proposal non-certifiable.
+        # No-history locations remain neutral during gradual adoption.
+        columns_by_code: Dict[str, List[Dict[str, Any]]] = {}
+        for column in columns:
+            columns_by_code.setdefault(str(column.get("codice") or ""), []).append(column)
+        for row in result.get("rows") or []:
+            if not (int(row.get("quantita_2") or 0) > 0 or int(row.get("quantita_suggerita") or 0) > 0):
+                continue
+            code = str(row.get("codice") or "")
+            locations = [("NEGOZIO", code)] + [
+                ("VENDING", str(col["id"])) for col in columns_by_code.get(code, []) if col.get("id")
+            ]
+            drift = []
+            for col in columns_by_code.get(code, []):
+                if not col.get("id"):
+                    drift.append(f"VENDING:{col.get('colonna') or '?'}:ID_ASSENTE")
+            for location, location_id in locations:
+                check = await reconcile_location(db, location=location, location_id=location_id)
+                if check["status"] in {"SALDO_DIVERGENTE", "LACUNA_STORICA", "PRODOTTO_CAMBIATO", "UBICAZIONE_ASSENTE", "OLTRE_CAPACITA"}:
+                    drift.append(f"{location}:{check.get('column') or location_id}:{check['status']}")
+            if drift:
+                row.setdefault("anomalie", []).append("Registro scorte: " + ", ".join(drift))
         result.update(readiness(ao, result))
         result["policy_snapshot_key"] = policy_snapshot(ao, result)
         return result
@@ -906,12 +946,13 @@ def create_auto_order_router(
             "data_consegna_prevista": body.data_consegna_prevista.isoformat() if body and body.data_consegna_prevista else None,
             "conferma_dati_parziali": bool(body and body.conferma_dati_parziali),
             "motivo_deroga": (body.motivo_deroga or "").strip() if body else "",
+            "conferma_quantita_superiori": bool(body and body.conferma_quantita_superiori),
         }, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
         header_key = idempotency_key if isinstance(idempotency_key, str) else None
         explicit_key = header_key or (body.idempotency_key if body else None) or (body.batch_key if body else None)
         if not explicit_key and supplied_snapshot and requested_rows is not None:
             early_selection = hashlib.sha256(json.dumps(
-                [{"codice": item.codice.strip(), "quantita": item.quantita} for item in requested_rows],
+                [{"codice": item.codice.strip(), "quantita": item.quantita, "aggiunto_manualmente": item.aggiunto_manualmente} for item in requested_rows],
                 ensure_ascii=False, sort_keys=True,
             ).encode("utf-8")).hexdigest()[:24]
             explicit_key = f"{policy_key if policy == POLICY_31 else supplied_snapshot}:selezione:{early_selection}"
@@ -954,7 +995,11 @@ def create_auto_order_router(
                         + ". Dopo mercoledì ore 11 si passa al venerdì successivo.",
                     )
                 effective_delivery = scheduled_date
-            righe = select_operational_rows(ao, comparison, requested_rows, multiply_money)
+            elif effective_delivery is None:
+                lead_days = int((ao.get("parametri") or {}).get("AUTO_ORDER_LEAD_TIME_GG") or 0)
+                effective_delivery = datetime.now(ROME).date() + timedelta(days=lead_days)
+            righe = select_operational_rows(ao, comparison, requested_rows, multiply_money,
+                                           allow_excess=bool(body and body.conferma_quantita_superiori))
         else:
             righe = auto_order_selected_rows(ao, requested_rows)
         if not righe:
@@ -1002,6 +1047,15 @@ def create_auto_order_router(
             "ordinati": len(righe),
             "totale": sum_money(row.get("totale", 0) or 0 for row in righe),
             "data_riferimento_domanda": ao.get("data_riferimento_domanda"),
+            "parametri_ordine": {
+                "finestra_breve_gg": ao.get("finestra_breve_gg"),
+                "finestra_lunga_gg": ao.get("finestra_lunga_gg"),
+                "peso_breve": ao.get("peso_breve"),
+                "peso_lungo": ao.get("peso_lungo"),
+                "fattore_sicurezza": ao.get("fattore_sicurezza"),
+                "giorni_copertura_min": (ao.get("parametri") or {}).get("GIORNI_COPERTURA_MIN"),
+                "giorni_copertura_target": (ao.get("parametri") or {}).get("GIORNI_COPERTURA_TARGET"),
+            },
             "fornitore": (body.fornitore or "").strip() if body else "",
             "data_consegna_prevista": effective_delivery.isoformat() if effective_delivery else None,
             "calendario_consegne": comparison.get("delivery_schedule") if policy == POLICY_31 and comparison else None,
@@ -1009,6 +1063,11 @@ def create_auto_order_router(
             "costi_non_disponibili": sum(1 for row in righe if row.get("totale_costo_stimato") is None),
             "deroga_qualita": {"motivo": override_reason, "stato": ao.get("data_quality"),
                                "source_watermarks": ao.get("source_watermarks")} if partial_quality else None,
+            "quantita_superiori_confermate": [
+                {"codice": row["codice"], "prevista": row["quantita_3_1_massima"],
+                 "ordinata": row["qta_da_ordinare"]}
+                for row in righe if row.get("quantita_superiore_confermata")
+            ],
         }
         async def persist(session):
             kwargs = {"session": session} if session is not None else {}
@@ -1054,6 +1113,7 @@ def create_auto_order_router(
                     "motivo": row.get("motivo", ""),
                     "policy_version": policy,
                     "quantita_3_1_massima": row.get("quantita_3_1_massima") if policy == POLICY_31 else None,
+                    "quantita_superiore_confermata": bool(row.get("quantita_superiore_confermata")),
                     "modello_negozio": row.get("modello_negozio") if policy == POLICY_31 else None,
                     "modello_vending": row.get("modello_vending") if policy == POLICY_31 else None,
                     }
@@ -1145,12 +1205,14 @@ def create_auto_order_router(
         from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
         from xml.sax.saxutils import escape as xml_escape
 
-        fornitore_safe = xml_escape((fornitore or "Fornitore")[:120])
         categoria_filtro = (categoria or "").strip()[:120]
         categoria_safe = xml_escape(categoria_filtro)
 
         ao = await get_auto_order()
         righe, exported_batch = await export_rows(ao, selezione, snapshot_key, batch_key, policy_version, policy_snapshot_key)
+        order_day = commercial_day(exported_batch.get("data")) if exported_batch else None
+        order_day = order_day or datetime.now(ROME).date()
+        fornitore_safe = xml_escape(((exported_batch or {}).get("fornitore") or fornitore or "Fornitore")[:120])
         if categoria_filtro:
             righe = [row for row in righe if row.get("categoria") == categoria_filtro]
         totale = sum_money(row.get("totale", 0) or 0 for row in righe)
@@ -1191,7 +1253,7 @@ def create_auto_order_router(
         )
 
         story = [Paragraph("ORDINE FORNITORE - GOD SERVICES", title_style)]
-        today = datetime.now(ROME).strftime("%d/%m/%Y")
+        today = order_day.strftime("%d/%m/%Y")
         filter_label = f" &nbsp;·&nbsp; Selezione: <b>{categoria_safe}</b>" if categoria_filtro else ""
         story.append(
             Paragraph(
@@ -1241,23 +1303,31 @@ def create_auto_order_router(
             )
         )
         story.append(table)
-        footer_text = (
+        order_params = (exported_batch or {}).get("parametri_ordine") if exported_batch else None
+        footer_source = order_params or (ao if not exported_batch else None)
+        def footer_value(key, default):
+            value = footer_source.get(key)
+            return default if value is None else value
+        if footer_source is None:
+            footer_text = "Auto-Order 2.0: quantità salvate nell'ordine fornitore. Riferimento: " + xml_escape(exported_batch.get("batch_key") or "") + "."
+        else:
+            footer_text = (
             "Calcolo Auto-Order: domanda ponderata {peso_breve:.0f}% ultimi {breve}gg + "
             "{peso_lungo:.0f}% ultimi {lungo}gg fino al {riferimento}; giacenza negozio = "
             "stock fisico libero gia normalizzato dall'import; ordine sotto {copertura}gg "
             "verso target {target}gg con sicurezza x{fattore:.2f}. "
             "Riferimento: {riferimento_ordine}.".format(
-                peso_breve=float(ao.get("peso_breve", 0.70)) * 100,
-                peso_lungo=float(ao.get("peso_lungo", 0.30)) * 100,
-                breve=int(ao.get("finestra_breve_gg", 10)),
-                lungo=int(ao.get("finestra_lunga_gg", 30)),
-                riferimento=datetime.fromisoformat(ao["data_riferimento_domanda"]).strftime("%d/%m/%Y"),
-                copertura=int(ao["parametri"].get("GIORNI_COPERTURA_MIN", 7)),
-                target=int(ao["parametri"].get("GIORNI_COPERTURA_TARGET", 14)),
-                fattore=float(ao.get("fattore_sicurezza", 1.15)),
+                peso_breve=float(footer_value("peso_breve", 0.70)) * 100,
+                peso_lungo=float(footer_value("peso_lungo", 0.30)) * 100,
+                breve=int(footer_value("finestra_breve_gg", 10)),
+                lungo=int(footer_value("finestra_lunga_gg", 30)),
+                riferimento=datetime.fromisoformat((exported_batch or {}).get("data_riferimento_domanda") or ao["data_riferimento_domanda"]).strftime("%d/%m/%Y"),
+                copertura=int((order_params or (ao.get("parametri") or {})).get("giorni_copertura_min" if order_params else "GIORNI_COPERTURA_MIN") or 7),
+                target=int((order_params or (ao.get("parametri") or {})).get("giorni_copertura_target" if order_params else "GIORNI_COPERTURA_TARGET") or 14),
+                fattore=float(footer_value("fattore_sicurezza", 1.15)),
                 riferimento_ordine=xml_escape((exported_batch or {}).get("batch_key") or "bozza"),
             )
-        )
+            )
         if (exported_batch or {}).get("policy_version", policy_version) == POLICY_31:
             footer_text = (
                 "Auto-Order 3.1: previsione su storico nativo, scorte reali, consegne e ricariche vending. "
@@ -1299,11 +1369,13 @@ def create_auto_order_router(
         from openpyxl.styles import Alignment, Font, PatternFill
         from openpyxl.utils import get_column_letter
 
-        fornitore_testo = (fornitore or "Fornitore").strip()[:120] or "Fornitore"
         categoria_filtro = (categoria or "").strip()[:120]
 
         ao = await get_auto_order()
         righe, exported_batch = await export_rows(ao, selezione, snapshot_key, batch_key, policy_version, policy_snapshot_key)
+        fornitore_testo = ((exported_batch or {}).get("fornitore") or fornitore or "Fornitore").strip()[:120] or "Fornitore"
+        order_day = commercial_day(exported_batch.get("data")) if exported_batch else None
+        order_day = order_day or datetime.now(ROME).date()
         if categoria_filtro:
             righe = [row for row in righe if row.get("categoria") == categoria_filtro]
         totale = sum_money(row.get("totale", 0) or 0 for row in righe)
@@ -1331,7 +1403,7 @@ def create_auto_order_router(
         worksheet["A2"] = "Destinatario"
         worksheet["B2"] = excel_text(fornitore_testo)
         worksheet["C2"] = "Data"
-        worksheet["D2"] = datetime.now(ROME).date()
+        worksheet["D2"] = order_day
         worksheet["D2"].number_format = "dd/mm/yyyy"
         worksheet["A3"] = "Selezione"
         worksheet["B3"] = excel_text(categoria_filtro or "Tutte le categorie")
