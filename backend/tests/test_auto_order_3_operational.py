@@ -378,3 +378,43 @@ def test_friday_calendar_is_enforced_for_31_order_and_saved_without_client_date(
 
     result = asyncio.run(exercise())
     assert result["status"] == "COMPLETED"
+
+
+def test_fixed_lead_order_records_predicted_delivery_without_client_date(isolated_database):
+    db = isolated_database
+    today = datetime.now(ZoneInfo("Europe/Rome")).date()
+
+    async def exercise():
+        await db.ordini_fornitore.create_index("batch_key", unique=True)
+        await db.prodotti.insert_one({
+            "id": "fixed-product", "codice": "P", "descrizione": "P",
+            "categoria": "SIGARETTE", "prezzo": 5, "giacenza_negozio": 0,
+        })
+        await db.parametri.insert_many([
+            {"nome": "AUTO_ORDER_3_1_ENABLED", "valore": 1},
+            {"nome": "AUTO_ORDER_LEAD_TIME_GG", "valore": 3},
+            {"nome": "AUTO_ORDER_REVIEW_PERIOD_GG", "valore": 7},
+        ])
+        await db.vendite.insert_many([
+            {"id": f"fixed-{n}", "codice": "P",
+             "data": (today - timedelta(days=n)).isoformat() + "T12:00:00",
+             "quantita": 2, "canale": "NEGOZIO", "sorgente": "MANUALE"}
+            for n in range(90)
+        ])
+        ao = await server.auto_order()
+        comparison = await server.auto_order_module["build_comparison"](ao)
+        assert comparison["operational_ready"]
+        quantity = comparison["rows"][0]["quantita_suggerita"]
+        saved = await server.conferma_auto_order(AutoOrderConfermaIn(
+            policy_version=POLICY_31, snapshot_key=ao["snapshot_key"],
+            policy_snapshot_key=comparison["policy_snapshot_key"],
+            righe=[AutoOrderRigaIn(codice="P", quantita=quantity)],
+            idempotency_key="fixed-lead-date", fornitore="Fornitore originale",
+        ))
+        line = await db.ordini_fornitore_righe.find_one({"batch_key": saved["batch_key"]})
+        return saved, line
+
+    saved, line = asyncio.run(exercise())
+    expected = (today + timedelta(days=3)).isoformat()
+    assert saved["data_consegna_prevista"] == expected
+    assert line["data_consegna_prevista"] == expected

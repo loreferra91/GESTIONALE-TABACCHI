@@ -392,7 +392,9 @@ def create_cash_movements_router(
             kwargs = session_kwargs(session)
             await vending_cash_balance(session)
             existing = await database.prelievi_vending.find_one({"id": m_id}, {"_id": 0}, **kwargs)
-            await database.prelievi_vending.delete_one({"id": m_id}, **kwargs)
+            deletion = await database.prelievi_vending.delete_one({"id": m_id}, **kwargs)
+            if existing and deletion.deleted_count != 1:
+                raise HTTPException(409, "Prelievo già annullato")
             if existing:
                 try:
                     await adjust_vending_cash_balance(float(existing.get("importo") or 0), session=session)

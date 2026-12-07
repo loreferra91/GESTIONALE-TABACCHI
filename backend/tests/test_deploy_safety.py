@@ -326,6 +326,25 @@ def test_production_refuses_missing_required_unique_indexes(monkeypatch):
         server._validate_required_index_results(results)
 
 
+def test_staging_refuses_missing_required_unique_indexes(monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "staging")
+    results = [{"collection": "prodotti", "field": "codice", "status": "duplicates"}]
+
+    with pytest.raises(RuntimeError, match="prodotti.codice"):
+        server._validate_required_index_results(results)
+
+
+def test_staging_does_not_swallow_startup_failure(monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "staging")
+
+    async def broken_seed():
+        raise RuntimeError("seed unavailable")
+
+    monkeypatch.setattr(server, "seed_if_empty", broken_seed)
+    with pytest.raises(RuntimeError, match="seed unavailable"):
+        asyncio.run(server.on_start())
+
+
 def test_security_headers_include_transport_and_content_policy():
     response = client.get("/api/")
 
@@ -554,3 +573,22 @@ def test_render_blueprint_autodeploy_requires_passing_ci_on_main():
     assert "autoDeployTrigger: checksPass" in blueprint
     assert "autoDeploy: true" not in blueprint
     assert "autoDeployTrigger: commit" not in blueprint
+
+
+def test_startup_does_not_run_operational_repairs_by_default(monkeypatch):
+    from mongomock_motor import AsyncMongoMockClient
+    database = AsyncMongoMockClient()['startup_hardening_test']
+    monkeypatch.setattr(server, 'db', database)
+    monkeypatch.delenv('RUN_STARTUP_DATA_MIGRATIONS', raising=False)
+    calls = []
+    async def seed():
+        return None
+    async def repair():
+        calls.append('repair')
+    monkeypatch.setattr(server, 'seed_if_empty', seed)
+    monkeypatch.setattr(server, 'run_operational_migrations', repair)
+    asyncio.run(server.on_start())
+    assert calls == []
+    monkeypatch.setenv('RUN_STARTUP_DATA_MIGRATIONS', 'true')
+    asyncio.run(server.on_start())
+    assert calls == ['repair']

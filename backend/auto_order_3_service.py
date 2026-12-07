@@ -7,13 +7,13 @@ try:
     from .auto_order_supplier_schedule import ROME, friday_delivery_schedule
     from .auto_order_planning import commercial_day
     from .forecasting.demand_models import NativeSalesAccumulator, native_daily_series
-    from .forecasting.model_selection import choose_forecast
+    from .forecasting.model_selection import choose_forecast, ml_backtest_gate
     from .replenishment.planning import plan_inventory
 except ImportError:  # direct ASGI module import from backend/
     from auto_order_supplier_schedule import ROME, friday_delivery_schedule
     from auto_order_planning import commercial_day
     from forecasting.demand_models import NativeSalesAccumulator, native_daily_series
-    from forecasting.model_selection import choose_forecast
+    from forecasting.model_selection import choose_forecast, ml_backtest_gate
     from replenishment.planning import plan_inventory
 
 
@@ -41,11 +41,17 @@ def compare_policies(active: dict, native_sales: list[dict], *, now: datetime | 
     weight = float(active.get("peso_breve", .7))
     schedule = friday_delivery_schedule(now or datetime.now(ROME)) if int(params.get("AUTO_ORDER_WEEKLY_FRIDAY") or 0) == 1 else None
     lead = schedule["lead_days"] if schedule else max(0, int(params.get("AUTO_ORDER_LEAD_TIME_GG") or 0))
-    configured_review = max(0, int(params.get("AUTO_ORDER_REVIEW_PERIOD_GG") or 0))
-    review = schedule["review_days"] if schedule else (
-        configured_review if lead else max(1, int(params.get("GIORNI_COPERTURA_TARGET") or 14))
-    )
+    # Cover both the operator's target and the interval until the next real
+    # ordering opportunity. The weekly calendar supplies its own interval.
+    coverage_target = max(1, int(params.get("GIORNI_COPERTURA_TARGET") or 14))
+    review_interval = (schedule["review_days"] if schedule else
+                       max(0, int(params.get("AUTO_ORDER_REVIEW_PERIOD_GG") or 0)))
+    review = max(coverage_target, review_interval)
     safety_factor = max(1, float(active.get("fattore_sicurezza") or 1.15))
+    requested_ml = int(params.get("AUTO_ORDER_ML_ENABLED") or 0) == 1
+    ml_validation = (ml_backtest_gate(series, evidence, short=short, long=long, weight=weight)
+                     if requested_ml else {"favorable": False, "note": "ML non abilitato."})
+    allow_ml = requested_ml and ml_validation["favorable"]
     rows = []
     for old in [*(active.get("righe") or []), *(active.get("esclusi") or [])]:
         code = old["codice"]
@@ -53,12 +59,14 @@ def compare_policies(active: dict, native_sales: list[dict], *, now: datetime | 
                                      "VENDING": [0] * max(1, available_days)})
         created = commercial_day(old.get("data_creazione_prodotto"))
         created_recently = bool(created and first <= created <= today and (today - created).days < 30)
-        shop_history = channels["NEGOZIO"]
-        vending_history = channels["VENDING"]
+        product_days = min(available_days, (today - created).days + 1) if created and created <= today else available_days
+        product_days = max(1, product_days)
+        shop_history = channels["NEGOZIO"][-product_days:]
+        vending_history = channels["VENDING"][-product_days:]
         shop = choose_forecast(shop_history, short=short, long=long, weight=weight,
-                               created_recently=created_recently)
+                               created_recently=created_recently, allow_ml=allow_ml)
         vending = choose_forecast(vending_history, short=short, long=long, weight=weight,
-                                  created_recently=created_recently)
+                                  created_recently=created_recently, allow_ml=allow_ml)
         info = evidence.get(code, {"issues": [], "sale_days": 0, "sources": []})
         issues = sorted(set(info["issues"] + (old.get("anomalie_riconciliazione") or [])
                             + (old.get("anomalie_forniture") or [])))
@@ -101,10 +109,12 @@ def compare_policies(active: dict, native_sales: list[dict], *, now: datetime | 
         )
         quality = "DATI_AMBIGUI" if issues else (
             "NESSUNA DOMANDA OSSERVATA" if sum(shop_history) + sum(vending_history) == 0 else
-            "STORICO INSUFFICIENTE" if available_days < 60 or
+            "STORICO INSUFFICIENTE" if product_days < 60 or
             shop["quality"] == "STORICO INSUFFICIENTE" or
             vending["quality"] == "STORICO INSUFFICIENTE" else "OSSERVABILE")
-        model = "PREVISIONE ADATTIVA" if "PREVISIONE ADATTIVA" in (shop["quality"], vending["quality"]) else "BASELINE 10/30"
+        model = "ML VALIDATO" if "RIDGE REGOLARIZZATA" in (shop["model"], vending["model"]) else (
+            "PREVISIONE ADATTIVA" if "PREVISIONE ADATTIVA" in (shop["quality"], vending["quality"]) else "BASELINE 10/30"
+        )
         if sum(shop_history) + sum(vending_history) == 0:
             model = "CONTROLLO MANUALE" if old.get("scorta_minima_negozio_auto_order") else "STORICO INSUFFICIENTE"
         calculated = plan["order_quantity"]
@@ -160,7 +170,7 @@ def compare_policies(active: dict, native_sales: list[dict], *, now: datetime | 
             "metodo_previsione": model, "metodo_negozio": shop["model"],
             "metodo_vending": vending["model"], "qualita_previsione": quality,
             "classe_rotazione": shop["class"] if sum(shop_history) >= sum(vending_history) else vending["class"],
-            "giorni_storico_osservabile": available_days,
+            "giorni_storico_osservabile": product_days,
             "giorni_con_vendite": info["sale_days"], "fonti": info["sources"],
             "anomalie": sorted(set(issues)), "backtest_negozio": shop["backtest"],
             "backtest_vending": vending["backtest"],
@@ -199,6 +209,9 @@ def compare_policies(active: dict, native_sales: list[dict], *, now: datetime | 
     return {
         "mode": "CONFRONTO_SENZA_CONFERMA", "active_policy": "AUTO_ORDER_2",
         "candidate_policy": "AUTO_ORDER_3_1", "planning_day": today.isoformat(),
+        "coverage_days_after_delivery": review,
+        "ml_enabled_after_backtest": allow_ml,
+        "ml_backtest_gate": ml_validation,
         "delivery_schedule": schedule,
         "native_history_days": available_days,
         "source_watermarks": active.get("source_watermarks"),

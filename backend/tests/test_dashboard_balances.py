@@ -13,6 +13,12 @@ class FakeCursor:
     def __init__(self, documents):
         self.documents = documents
 
+    def __aiter__(self):
+        async def rows():
+            for row in self.documents:
+                yield row
+        return rows()
+
     async def to_list(self, _length):
         return self.documents
 
@@ -761,3 +767,17 @@ def test_rome_business_day_handles_midnight_and_dst_boundaries():
     assert rome_business_day(datetime(2026, 11, 19, 23, 30, tzinfo=timezone.utc)) == "2026-11-20"
     assert rome_business_day(datetime(2026, 3, 28, 23, 30, tzinfo=timezone.utc)) == "2026-03-29"
     assert rome_business_day(datetime(2026, 10, 24, 22, 30, tzinfo=timezone.utc)) == "2026-10-25"
+
+
+def test_report_invalid_future_amount_does_not_hide_valid_window(monkeypatch):
+    db = AsyncMongoMockClient()['report_window_test']
+    monkeypatch.setattr(server, 'db', db)
+    async def scenario():
+        await db.vendite.insert_many([
+            {'data': '2026-11-19', 'codice': 'P', 'quantita': 2, 'importo': 10},
+            {'data': '2099-01-01', 'codice': 'P', 'quantita': 1, 'importo': 'invalid'},
+        ])
+        result = await server._sales_period_report(7)
+        assert result['totale'] == 10
+        assert result['data_a'] == '2026-11-19'
+    asyncio.run(scenario())

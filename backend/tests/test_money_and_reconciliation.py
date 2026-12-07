@@ -170,7 +170,7 @@ def test_reconciliation_detects_real_errors_and_does_not_write(database):
         assert await database.vending_accounting_state.count_documents({}) == 0
         return result
     result = asyncio.run(scenario())
-    assert result["conteggi"] == {"FRAZIONI_CENTESIMO": 1, "GIACENZA_INVALIDA": 1, "COLONNA_ORFANA": 1, "GIACENZA_VENDING": 1, "IMPORTO_PAGAMENTO_CSV": 1}
+    assert result["conteggi"] == {"FRAZIONI_CENTESIMO": 1, "GIACENZA_INVALIDA": 1, "COLONNA_ORFANA": 1, "GIACENZA_VENDING": 1, "IMPORTO_PAGAMENTO_CSV": 1, "MOVIMENTO_ORFANO": 1}
     assert result["vendite_csv_confrontate"] == 1
 
 
@@ -185,7 +185,7 @@ def test_reconciliation_does_not_infer_unproven_history_relationships(database):
         await database.rettifiche_venduti.insert_one({"campo": "venduti_negozio"})
         return await server.accounting_reconciliation()
     result = asyncio.run(scenario())
-    assert result["totale_segnalazioni"] == 0
+    assert result["conteggi"] == {"MOVIMENTO_ORFANO": 1}  # Missing product code; no inferred baseline discrepancy.
     assert result["vendite_csv_non_confrontabili"] == 1
 
 
@@ -208,7 +208,7 @@ def test_reconciliation_skips_ambiguous_csv_events(database):
         await database.vendite.insert_one({"sorgente": "CSV_VENDING", "csv_accounting_key": "k", "importo": 3})
         return await server.accounting_reconciliation()
     result = asyncio.run(scenario())
-    assert result["conteggi"] == {"IDENTITA_CSV_DUPLICATA": 1}
+    assert result["conteggi"] == {"IDENTITA_CSV_DUPLICATA": 1, "MOVIMENTO_ORFANO": 1}
     assert result["vendite_csv_confrontate"] == 0
     assert result["vendite_csv_non_confrontabili"] == 1
 
@@ -369,6 +369,7 @@ def test_reconciliation_detects_bulk_ledger_gaps_read_only(database):
             "BULK_BATCH_INCOERENTE": 1,
             "BULK_BATCH_ORFANO": 1,
             "BULK_STORNO_AUDIT_INCOMPLETO": 1,
+            "MOVIMENTO_ORFANO": 2,
         }
         filtered = await server.accounting_reconciliation(
             date_from="2026-11-19", date_to="2026-11-19",
@@ -461,7 +462,7 @@ def test_reconciliation_identifies_orphaned_pos_sales_without_guessing_cash(data
             "pagamento": "CONTANTI",
         })
         report = await server.accounting_reconciliation()
-        assert report["conteggi"] == {"POS_VENDITE_ORFANE": 1}
+        assert report["conteggi"] == {"POS_VENDITE_ORFANE": 1, "MOVIMENTO_ORFANO": 1}
         assert await database.vendite.count_documents({}) == 1
         assert await database.cassa.count_documents({}) == 0
 
@@ -563,7 +564,7 @@ def test_reconciliation_does_not_treat_csv_vending_batches_as_shop_bulk(database
             "importo": 5, "pagamento": "CONTANTI",
         })
         result = await server.accounting_reconciliation()
-        assert result["conteggi"] == {}
+        assert result["conteggi"] == {"MOVIMENTO_ORFANO": 1}
         assert result["documenti_esaminati"]["vendite_bulk_imports"] == 1
         assert await database.vendite_bulk_imports.count_documents({}) == 4
 
@@ -588,7 +589,7 @@ def test_reconciliation_missing_stock_is_unknown_not_zero(database):
         after = await database.prodotti.find({}).to_list(None)
         assert before == after
         assert result["conteggi"] == {"GIACENZA_MANCANTE": 3}
-        assert result["prodotti_confrontati"] == 0
+        assert result["prodotti_confrontati"] == 2
         assert {row["campo"] for row in result["dettagli"]} == {
             "giacenza_negozio", "giacenza_vending", "giacenza"
         }
@@ -626,7 +627,7 @@ def test_bulk_missing_batch_is_distinguished_from_unmatched_batch_and_keeps_case
         report = await server.accounting_reconciliation()
         after_sales = await database.vendite.find({}).to_list(None)
         assert after_sales == before_sales
-        assert report["conteggi"] == {"BULK_BATCH_ORFANO": 2}
+        assert report["conteggi"] == {"BULK_BATCH_ORFANO": 2, "MOVIMENTO_ORFANO": 4}
         legacy = next(item for item in report["dettagli"]
                       if item.get("collegamento") == "batch_id_assente")
         orphan = next(item for item in report["dettagli"]
@@ -692,4 +693,21 @@ def test_reconciliation_cash_coverage_remains_partial_with_valid_cash_movements(
         assert "filtri data" in partial["copertura_finanziaria"]["avviso"]
         assert await database.cassa.find({}).to_list(None) == before
 
+    asyncio.run(scenario())
+
+def test_inventory_capacity_cache_without_columns_and_pos_links(database):
+    async def scenario():
+        await database.prodotti.insert_many([
+            {'codice': 'P', 'prezzo': 1, 'giacenza_negozio': 5, 'giacenza_vending': 4},
+            {'codice': 'Q', 'prezzo': 1, 'giacenza_negozio': 5, 'giacenza_vending': 3},
+        ])
+        await database.vending.insert_one({'codice': 'Q', 'giacenza': 3, 'capacita_max': 2})
+        await database.vendite.insert_one({'id': 's', 'codice': 'P', 'sorgente': 'POS', 'batch_id': 'b', 'data': '2026-11-01', 'importo': 5})
+        await database.cassa_rapida_batches.insert_one({'id': 'b', 'status': 'active', 'created_at': '2026-11-19', 'movimento_cassa_id': 'c', 'pagamento': 'POS'})
+        await database.cassa.insert_one({'id': 'c', 'importo': 6, 'pagamento': 'CONTANTI'})
+        result = await server.accounting_reconciliation(date_from='2026-11-01', date_to='2026-11-01')
+        assert result['conteggi']['GIACENZA_VENDING'] == 1
+        assert result['conteggi']['CAPACITA_VENDING'] == 1
+        assert result['conteggi']['INCASSO_POS_DIVERSO'] == 1
+        assert result['riconciliazione_storica']['stato'] == 'NON RICONCILIABILE'
     asyncio.run(scenario())

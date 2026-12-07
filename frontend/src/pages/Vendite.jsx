@@ -55,6 +55,8 @@ export default function Vendite() {
   const [manualUndoing, setManualUndoing] = useState(false);
   const [manualSaving, setManualSaving] = useState(false);
   const manualIdempotencyKey = useRef(null);
+  const manualRequestSignature = useRef(null);
+  const manualOutcomeUnknown = useRef(false);
   const csvRef = useRef(null);
   const [csvResult, setCsvResult] = useState(null);
   const [csvPag, setCsvPag] = useState("CONTANTI");
@@ -66,14 +68,20 @@ export default function Vendite() {
   const [csvUndoing, setCsvUndoing] = useState(false);
   const [prodMap, setProdMap] = useState(new Map());
 
-  useEffect(() => {
-    api.get("/prodotti", { params: { limit: 5000 } }).then(r => {
+  const loadProducts = useCallback(async () => {
+    try {
+      const r = await api.get("/prodotti", { params: { limit: 5000 } });
       const m = new Map();
       (r.data || []).forEach(p => m.set(p.codice, p));
       setProdMap(m);
-    });
+    } catch (error) {
+      toast.error(apiErrorMessage(error, "Impossibile aggiornare le giacenze dei prodotti"));
+    }
+  }, []);
+  useEffect(() => {
+    loadProducts();
     api.get("/vending").then(r => setVendingColumns(r.data || []));
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [loadProducts]);
 
   const load = useCallback(async () => {
     const [r, t] = await Promise.all([
@@ -122,18 +130,27 @@ export default function Vendite() {
     if (manualUndoing || manualSaving) return;
     if (!form.codice || !form.importo) { toast.error("Compila codice e importo"); return; }
     if (form.canale === "VENDING" && !form.colonna) { toast.error("Seleziona la colonna Vending"); return; }
-    manualIdempotencyKey.current ||= crypto.randomUUID();
+    const requestSignature = JSON.stringify(form);
+    if (manualRequestSignature.current !== requestSignature) {
+      if (manualOutcomeUnknown.current && !window.confirm("La vendita precedente potrebbe essere stata registrata. Verifica l'elenco prima di registrare una nuova vendita. Vuoi continuare?")) return;
+      manualIdempotencyKey.current = crypto.randomUUID();
+      manualRequestSignature.current = requestSignature;
+      manualOutcomeUnknown.current = false;
+    }
     setManualSaving(true);
     try {
       const r = await api.post("/vendite", form, {
         headers: { "X-Idempotency-Key": manualIdempotencyKey.current },
       });
       manualIdempotencyKey.current = null;
+      manualRequestSignature.current = null;
+      manualOutcomeUnknown.current = false;
       setLastManualSale(r.data);
       toast.success("Vendita registrata");
       setForm({ ...form, codice: "", descrizione: "", quantita: 1, importo: 0, colonna: "" });
       await load();
     } catch (error) {
+      if (!error.response) manualOutcomeUnknown.current = true;
       toast.error(apiErrorMessage(error, "Impossibile registrare la vendita"));
     } finally {
       setManualSaving(false);
@@ -205,7 +222,7 @@ export default function Vendite() {
       setBulkText("");
       setBulkRows([]);
       setBulkExcludedRows([]);
-      await load();
+      await Promise.all([load(), loadProducts()]);
       const excludedMessage = excludedCount ? `, ${excludedCount} riepiloghi esclusi` : "";
       toast.success(`Bulk: ${r.data.inseriti} inserite, ${r.data.saltati} saltate${excludedMessage}`);
     } catch (e) {
@@ -224,7 +241,7 @@ export default function Vendite() {
     try {
       const r = await api.post(`/vendite/bulk/${lastBulkImport.id}/annulla`);
       setBulkResult(null);
-      await Promise.all([load(), loadLastBulkImport()]);
+      await Promise.all([load(), loadLastBulkImport(), loadProducts()]);
       toast.success(`Caricamento annullato: ${r.data.rimossi} vendite rimosse e scorte ripristinate`);
     } catch (error) {
       toast.error(apiErrorMessage(error, "Impossibile annullare il caricamento"));
@@ -577,7 +594,7 @@ export default function Vendite() {
                         <td className="text-right">
                           <input data-testid={`bulk-row-${i}-importo`} type="number" step="0.01" min={0} value={r.importo} onChange={e => updateBulkRow(i, "importo", parseFloat(e.target.value) || 0)} className="border border-slate-200 rounded-md px-2 py-1 text-sm font-mono w-20 text-right bg-white" />
                         </td>
-                        <td><Badge tone={tone}>{label}</Badge></td>
+                        <td>{r._stock ?? "—"}</td><td>{r._after ?? "—"}{r._duplicates > 1 && <small> · {r._duplicates} righe aggregate</small>}</td><td><Badge tone={tone}>{label}</Badge></td>
                         <td className="text-right">
                           <button data-testid={`bulk-del-${i}`} onClick={() => removeBulkRow(i)} className="text-red-600 hover:text-red-800" title="Elimina riga">
                             <Trash size={14} />
@@ -656,7 +673,7 @@ export default function Vendite() {
                   </div>
                 )}
                 <div className="mt-1 text-xs text-slate-500">
-                  Già importate da CSV: {formatNum(csvPreview.righe_csv_gia_importate || 0)} · già comprese nella giacenza rilevata: {formatNum(csvPreview.righe_gia_comprese_nella_giacenza || 0)} · da scalare: {formatNum(csvPreview.righe_da_scalare || 0)}
+                  Già importate da CSV: {formatNum(csvPreview.righe_csv_gia_importate || 0)} · nuove vendite da scalare: {formatNum(csvPreview.righe_da_scalare || 0)}
                 </div>
               </div>
               <div className="flex gap-2">
@@ -702,7 +719,7 @@ export default function Vendite() {
                         <td className="whitespace-nowrap px-3 py-2 text-right font-mono">{formatEur(sale.prezzo)}</td>
                         <td className="whitespace-nowrap px-3 py-2">{sale.pagamento}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-xs">
-                          {sale.scala_giacenza ? "Scala 1 pezzo" : sale.giacenza_motivo === "GIA_COMPRESA_NELLA_GIACENZA" ? "Già compresa" : "Da verificare"}
+                          {sale.scala_giacenza ? "Scala 1 pezzo" : "Bloccata: verifica giacenza"}
                         </td>
                       </tr>
                     ))}
@@ -719,6 +736,9 @@ export default function Vendite() {
               <div className="mt-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
                 Import bloccato per proteggere la giacenza.
                 {csvPreview.colonne_senza_riferimento_giacenza?.length > 0 && <> Manca la data della rilevazione per: {csvPreview.colonne_senza_riferimento_giacenza.join(", ")}.</>}
+                {csvPreview.colonne_riferimento_giacenza_ambiguo?.length > 0 && <> Ricarica o ripristino non dimostrano lo scarico delle vendite precedenti nelle colonne: {csvPreview.colonne_riferimento_giacenza_ambiguo.join(", ")}.</>}
+                {csvPreview.colonne_vendite_precedenti_alla_giacenza?.length > 0 && <> Vendite antecedenti al conteggio fisico da riconciliare nelle colonne: {csvPreview.colonne_vendite_precedenti_alla_giacenza.join(", ")}.</>}
+                {csvPreview.colonne_non_trovate?.length > 0 && <> Colonne non configurate: {csvPreview.colonne_non_trovate.join(", ")}.</>}
                 {csvPreview.errori_giacenza?.length > 0 && <> Alcune vendite successive superano i pezzi disponibili.</>}
               </div>
             )}

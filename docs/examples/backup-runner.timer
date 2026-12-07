@@ -1,0 +1,9 @@
+# TEMPLATE ONLY. An independent host must be running; Render traffic is irrelevant.
+[Unit]
+Description=Daily independent Gestionale backup
+[Timer]
+OnCalendar=*-*-* 03:00:00 Europe/Rome
+Persistent=true
+Unit=backup-runner.service
+[Install]
+WantedBy=timers.target

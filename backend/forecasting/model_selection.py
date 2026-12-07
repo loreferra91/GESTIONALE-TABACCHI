@@ -42,8 +42,46 @@ def rolling_backtest(history: list[int], *, min_train: int = 30, origins: int = 
     return result
 
 
+def ml_backtest_gate(series: dict, evidence: dict, *, short: int = 10,
+                     long: int = 30, weight: float = .7) -> dict:
+    """Require aggregate real-history improvement before ML can affect orders."""
+    totals = {name: {"mae": 0.0, "underestimate_rate": 0.0}
+              for name in ("BASELINE 10/30", "RIDGE REGOLARIZZATA")}
+    origins = 0
+    included = 0
+    for code, channels in series.items():
+        if (evidence.get(code) or {}).get("issues"):
+            continue
+        for channel in ("NEGOZIO", "VENDING"):
+            history = channels.get(channel) or []
+            if len(history) < 60 or sum(history[-30:]) < 10:
+                continue
+            scores = rolling_backtest(history, short=short, long=long, weight=weight)
+            base, ml = scores.get("BASELINE 10/30"), scores.get("RIDGE REGOLARIZZATA")
+            if not base or not ml or base["origins"] != ml["origins"]:
+                continue
+            count = base["origins"]
+            origins += count
+            included += 1
+            for name, score in (("BASELINE 10/30", base), ("RIDGE REGOLARIZZATA", ml)):
+                totals[name]["mae"] += score["mae"] * count
+                totals[name]["underestimate_rate"] += score["underestimate_rate"] * count
+    result = {name: {metric: round(value / origins, 4) if origins else None
+                     for metric, value in values.items()}
+              for name, values in totals.items()}
+    favorable = (origins >= 100 and included >= 5 and
+                 result["RIDGE REGOLARIZZATA"]["mae"] <=
+                 .9 * result["BASELINE 10/30"]["mae"] and
+                 result["RIDGE REGOLARIZZATA"]["underestimate_rate"] <=
+                 result["BASELINE 10/30"]["underestimate_rate"])
+    return {"favorable": favorable, "origins": origins, "series": included,
+            "scores": result,
+            "note": "Proxy di sottostima; gli esaurimenti reali richiedono giacenze storiche."}
+
+
 def choose_forecast(history: list[int], *, short: int = 10, long: int = 30,
-                    weight: float = .7, created_recently: bool = False) -> dict:
+                    weight: float = .7, created_recently: bool = False,
+                    allow_ml: bool = False) -> dict:
     category = rotation_class(history, created_recently)
     base = baseline(history, short, long, weight)
     if sum(history) <= 0:
@@ -58,6 +96,7 @@ def choose_forecast(history: list[int], *, short: int = 10, long: int = 30,
         return {"daily": base, "model": "BASELINE 10/30", "class": category,
                 "quality": "DOMANDA RARA O VALUTAZIONE LIMITATA", "backtest": scores}
     alternatives = [(name, score) for name, score in scores.items() if name != "BASELINE 10/30"
+                    and (allow_ml or name != "RIDGE REGOLARIZZATA")
                     and score["mae"] <= base_score["mae"] * .90
                     and abs(score["bias"]) <= abs(base_score["bias"]) + .05
                     and score["underestimate_rate"] <= base_score["underestimate_rate"] + .05]

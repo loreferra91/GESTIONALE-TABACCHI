@@ -549,11 +549,18 @@ def create_dashboard_router(
         previous_start = start_date - timedelta(days=days)
         previous_end = start_date - timedelta(days=1)
 
+        # Restrict canonical ISO rows to the report window while retaining
+        # legacy date formats for parsing below.
+        window_query = {"$or": [
+            {"data": {"$gte": previous_start.isoformat(), "$lt": (end_date + timedelta(days=1)).isoformat()}},
+            {"data": {"$not": {"$regex": r"^\d{4}-\d{2}-\d{2}"}}},
+        ]}
+
         # Only materialize the two periods required for the report, rather
         # than the entire database. No historical Excel rows are included.
         parsed_sales = []
         async for sale in db.vendite.find(
-            {},
+            window_query,
             {
                 "_id": 0, "data": 1, "codice": 1, "descrizione": 1,
                 "quantita": 1, "importo": 1, "canale": 1, "pagamento": 1,

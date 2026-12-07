@@ -9,8 +9,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 try:
     from .money import NonNegativeMoney
+    from .inventory_ledger import append_movement, remove_movement
 except ImportError:  # pragma: no cover - direct module execution compatibility
     from money import NonNegativeMoney
+    from inventory_ledger import append_movement, remove_movement
 
 
 class Prodotto(BaseModel):
@@ -34,11 +36,11 @@ class ProdottoIn(BaseModel):
     descrizione: str
     categoria: str = "ACCESSORI"
     prezzo: NonNegativeMoney = 0
-    acquistati: int = 0
-    venduti_negozio: int = 0
-    venduti_vending: int = 0
-    giacenza_negozio: int = 0
-    giacenza_vending: int = 0
+    acquistati: int = Field(default=0, ge=0)
+    venduti_negozio: int = Field(default=0, ge=0)
+    venduti_vending: int = Field(default=0, ge=0)
+    giacenza_negozio: int = Field(default=0, ge=0)
+    giacenza_vending: int = Field(default=0, ge=0)
     colonna_vending: Optional[str] = None
 
 
@@ -131,6 +133,16 @@ def create_products_router(
         document = Prodotto(**payload).model_dump()
         response = dict(document)
         await database.prodotti.insert_one(document)
+        if int(document.get("giacenza_negozio") or 0) > 0:
+            try:
+                await append_movement(
+                    database, source="CREAZIONE_PRODOTTO", source_id=document["id"],
+                    location="NEGOZIO", location_id=document["codice"],
+                    code=document["codice"], delta=int(document["giacenza_negozio"]), before=0,
+                )
+            except Exception:
+                await database.prodotti.delete_one({"id": document["id"]})
+                raise
         return response
 
     @router.put("/prodotti/{prod_id}")
@@ -147,9 +159,39 @@ def create_products_router(
         })
         if collision:
             raise HTTPException(409, f"Codice prodotto già presente: {payload['codice']}")
-        result = await database.prodotti.update_one({"id": prod_id}, {"$set": payload})
-        if result.matched_count == 0:
-            raise HTTPException(404, "not found")
+        async def persist(session):
+            kwargs = session_kwargs(session)
+            current = await database.prodotti.find_one({"id": prod_id}, {"_id": 0}, **kwargs)
+            if not current:
+                raise HTTPException(404, "Prodotto non trovato")
+            before = int(current.get("giacenza_negozio") or 0)
+            after = int(payload.get("giacenza_negozio") or 0)
+            if payload["codice"] != current["codice"]:
+                if before or after:
+                    raise HTTPException(409, "Per cambiare il codice di un prodotto con scorta, azzera prima la giacenza tramite rettifica inventario")
+                if await database.vending.count_documents({"codice": current["codice"]}, limit=1, **kwargs):
+                    raise HTTPException(409, "Per cambiare il codice, rimuovi prima le colonne vending associate al prodotto")
+            delta = after - before
+            result = await database.prodotti.update_one(
+                {"id": prod_id, "giacenza_negozio": current.get("giacenza_negozio")},
+                {"$set": payload}, **kwargs,
+            )
+            if result.matched_count != 1:
+                raise HTTPException(409, "Prodotto modificato nel frattempo: ricarica e riprova")
+            movement = None
+            try:
+                if delta:
+                    movement = await append_movement(
+                        database, source="MODIFICA_PRODOTTO", source_id=str(uuid.uuid4()),
+                        location="NEGOZIO", location_id=payload["codice"],
+                        code=payload["codice"], delta=delta, before=before, session=session,
+                    )
+            except Exception:
+                if session is None:
+                    await database.prodotti.update_one({"id": prod_id, "giacenza_negozio": after}, {"$set": current})
+                    await remove_movement(database, movement)
+                raise
+        await run_transactionally(persist)
         document = await database.prodotti.find_one({"id": prod_id}, {"_id": 0})
         vending_totals = await vending_stock_by_code() or {}
         document["giacenza_vending"] = vending_totals.get(
@@ -187,8 +229,10 @@ def create_products_router(
                 accounting_amount = multiply_money(unit_price, quantity_delta)
                 previous_stock = int(product.get("giacenza_negozio", 0) or 0)
                 new_stock = previous_stock - quantity_delta
+                if new_stock < 0:
+                    raise HTTPException(409, "Scorta negozio insufficiente per la rettifica")
                 result = await database.prodotti.update_one(
-                    {"id": prod_id, "venduti_negozio": current_value},
+                    {"id": prod_id, "venduti_negozio": current_value, "giacenza_negozio": product.get("giacenza_negozio")},
                     {"$set": {
                         "venduti_negozio": body.venduti_negozio,
                         "giacenza_negozio": new_stock,
@@ -200,9 +244,11 @@ def create_products_router(
                         409,
                         "Il valore dei venduti negozio è cambiato nel frattempo. Ricarica e riprova.",
                     )
+                correction_id = str(uuid.uuid4())
+                movement = None
                 try:
                     await database.rettifiche_venduti.insert_one({
-                        "id": str(uuid.uuid4()),
+                        "id": correction_id,
                         "prodotto_id": prod_id,
                         "codice": product.get("codice", ""),
                         "campo": "venduti_negozio",
@@ -217,8 +263,16 @@ def create_products_router(
                         "operatore": operator,
                         "created_at": datetime.now(timezone.utc).isoformat(),
                     }, **kwargs)
+                    movement = await append_movement(
+                        database, source="RETTIFICA_VENDUTI", source_id=correction_id,
+                        location="NEGOZIO", location_id=product["codice"],
+                        code=product["codice"], delta=-quantity_delta, before=previous_stock,
+                        operator=operator, session=session,
+                    )
                 except Exception:
                     if session is None:
+                        await database.rettifiche_venduti.delete_one({"id": correction_id})
+                        await remove_movement(database, movement)
                         await database.prodotti.update_one(
                             {"id": prod_id, "venduti_negozio": body.venduti_negozio},
                             {"$set": {

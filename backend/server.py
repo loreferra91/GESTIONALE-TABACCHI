@@ -77,6 +77,7 @@ if __package__:
         import_includes_accounting as _import_includes_accounting,
     )
     from .inventory_analytics_router import create_inventory_analytics_router
+    from .inventory_ledger import create_inventory_ledger_router
     from .index_migrations import migrate_unique_business_indexes
     from .money import Money, money, money_decimal, money_sum, money_product, nonnegative_money
     from .operations_router import create_operations_router
@@ -168,6 +169,7 @@ else:
         import_includes_accounting as _import_includes_accounting,
     )
     from inventory_analytics_router import create_inventory_analytics_router
+    from inventory_ledger import create_inventory_ledger_router
     from index_migrations import migrate_unique_business_indexes
     from money import Money, money, money_decimal, money_sum, money_product, nonnegative_money
     from operations_router import create_operations_router
@@ -432,6 +434,7 @@ DEFAULT_PARAMS = {
     "FATT_SETTIMANALE": {"valore": 1.15, "descrizione": "Fattore fabbisogno settimanale"},
     "GIORNI_COPERTURA_MIN": {"valore": 7, "descrizione": "Riordina se lo stock negozio copre meno di N giorni di vendite"},
     "GIORNI_COPERTURA_TARGET": {"valore": 14, "descrizione": "Copertura target (giorni) dopo il riordino"},
+    "AUTO_ORDER_ML_ENABLED": {"valore": 0, "descrizione": "Usa ML solo dopo backtest favorevole su dati reali (0/1)"},
     "AUTO_ORDER_FINESTRA_GG": {"valore": 10, "descrizione": "Giorni recenti usati da Auto-Order per calcolare la domanda reale"},
     "AUTO_ORDER_FINESTRA_BREVE_GG": {"valore": 10, "descrizione": "Finestra breve Auto-Order (giorni)"},
     "AUTO_ORDER_FINESTRA_LUNGA_GG": {"valore": 30, "descrizione": "Finestra lunga Auto-Order (giorni)"},
@@ -534,10 +537,40 @@ def _validate_required_index_results(results: List[Dict[str, Any]]) -> None:
         f"{item.get('collection')}.{item.get('field')}"
         for item in results if item.get("status") == "duplicates"
     ]
-    if blocked and _is_production():
+    if blocked and _requires_secure_runtime():
         raise RuntimeError(
             "Indici univoci essenziali non creati per duplicati preesistenti: "
             + ", ".join(blocked)
+        )
+
+
+async def run_operational_migrations():
+    """Historical repairs, explicitly invoked; never silently run at normal startup."""
+    await migrate_auto_order_2_schema(db)
+    product_ids_created = await ensure_product_ids()
+    if product_ids_created:
+        logging.info("Assigned IDs to %s legacy products", product_ids_created)
+    aliases_merged = await reconcile_adm_product_aliases()
+    if aliases_merged:
+        logging.info("Unified %s verified ADM product aliases", aliases_merged)
+    products_restored = await restore_canonical_product_snapshots()
+    if products_restored:
+        logging.info("Restored %s canonical ADM product snapshots", products_restored)
+    products_reconciled = await reconcile_all_vending_stock()
+    if products_reconciled:
+        logging.info("Reconciled %s product vending stock caches", products_reconciled)
+    vending_column_migration = await migrate_vending_column_zero_padding(
+        db, create_backup_snapshot
+    )
+    logging.info("Vending column zero-padding migration: %s", vending_column_migration)
+    vending_cash_reconciliation = await reconcile_vending_cash_state()
+    logging.info("Vending cash state reconciliation: %s", vending_cash_reconciliation)
+    smart_venue_repair = await repair_smart_venue_auto_order_2026_10_12()
+    if smart_venue_repair.get("righe_riparate"):
+        logging.info(
+            "Repaired Smart Venue for %s receipt rows (%s pieces)",
+            smart_venue_repair["righe_riparate"],
+            smart_venue_repair["pezzi_ripristinati"],
         )
 
 
@@ -565,6 +598,8 @@ async def on_start():
             db.vendite.create_index("data"),
             db.vendite.create_index("codice"),
             db.vendite.create_index("batch_id"),
+            db.vendite_storni.create_index("id", unique=True),
+            db.vendite_storni.create_index("batch_id"),
             db.vendite_bulk_imports.create_index("id", unique=True, sparse=True),
             db.vendite_bulk_imports.create_index("idempotency_key", unique=True, sparse=True),
             db.vendite.create_index([("data", 1), ("codice", 1)]),
@@ -585,6 +620,9 @@ async def on_start():
             db.smart_venue_movimenti.create_index([("codice", 1), ("stato", 1), ("created_at", -1)]),
             db.smart_venue_movimenti.create_index("ordine_id"),
             db.rettifiche_inventario.create_index([("codice", 1), ("created_at", -1)]),
+            db.inventory_movements.create_index([("location", 1), ("location_id", 1), ("recorded_at", -1)]),
+            db.inventory_movements.create_index([("code", 1), ("recorded_at", -1)]),
+            db.inventory_movements.create_index("id", unique=True),
             db.rettifiche_venduti.create_index([("codice", 1), ("created_at", -1)]),
             db.reconciliation_cases.create_index("fingerprint", unique=True),
             db.reconciliation_cases.create_index([("stato", 1), ("updated_at", -1)]),
@@ -618,35 +656,13 @@ async def on_start():
             db.app_migrations.create_index("id", unique=True),
             db.anomalie_ignorate.create_index("key", unique=True),
         )
-        await migrate_auto_order_2_schema(db)
-        product_ids_created = await ensure_product_ids()
-        if product_ids_created:
-            logging.info("Assigned IDs to %s legacy products", product_ids_created)
-        aliases_merged = await reconcile_adm_product_aliases()
-        if aliases_merged:
-            logging.info("Unified %s verified ADM product aliases", aliases_merged)
-        products_restored = await restore_canonical_product_snapshots()
-        if products_restored:
-            logging.info("Restored %s canonical ADM product snapshots", products_restored)
-        products_reconciled = await reconcile_all_vending_stock()
-        if products_reconciled:
-            logging.info("Reconciled %s product vending stock caches", products_reconciled)
-        vending_column_migration = await migrate_vending_column_zero_padding(
-            db, create_backup_snapshot
-        )
-        logging.info("Vending column zero-padding migration: %s", vending_column_migration)
-        vending_cash_reconciliation = await reconcile_vending_cash_state()
-        logging.info("Vending cash state reconciliation: %s", vending_cash_reconciliation)
-        smart_venue_repair = await repair_smart_venue_auto_order_2026_10_12()
-        if smart_venue_repair.get("righe_riparate"):
-            logging.info(
-                "Repaired Smart Venue for %s receipt rows (%s pieces)",
-                smart_venue_repair["righe_riparate"],
-                smart_venue_repair["pezzi_ripristinati"],
-            )
+        if os.environ.get("RUN_STARTUP_DATA_MIGRATIONS", "false").lower() == "true":
+            await run_operational_migrations()
+        else:
+            logging.info("Operational data migrations disabled; use the controlled migration procedure")
     except Exception as e:
         logging.exception("seed failed: %s", e)
-        if _is_production():
+        if _requires_secure_runtime():
             raise
 
 
@@ -1603,6 +1619,7 @@ api.include_router(sales_router)
 api.include_router(csv_vending_accounting_router)
 api.include_router(real_stock_router)
 api.include_router(inventory_analytics_router)
+api.include_router(create_inventory_ledger_router(lambda: db))
 api.include_router(products_router)
 api.include_router(adm_router)
 api.include_router(operations_router)

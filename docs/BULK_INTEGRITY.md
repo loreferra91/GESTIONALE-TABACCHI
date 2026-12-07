@@ -11,7 +11,7 @@ predefinita della pagina e del BULK backend usa Europe/Rome.
 
 Il client genera `idempotency_key` per il payload e la conserva dopo un
 fallimento fino a successo o modifica del payload. La protezione lato client
-impedisce due invii simultanei. Un reload della pagina non conserva la chiave.
+impedisce due invii simultanei. La chiave sopravvive a reload e riapertura tramite localStorage: si conservano solo digest SHA-256, ID casuale e timestamp, non righe o credenziali. Un record incerto non scade automaticamente: scartarlo potrebbe duplicare una vendita già commessa. La conferma positiva pulisce il record; una nuova operazione identica riceve allora una nuova chiave. La perdita/cancellazione dello storage e l’invio da dispositivi distinti restano limiti espliciti.
 
 Il backend conserva SHA-256 del payload e la risposta nel batch. Una richiesta
 ripetuta con la stessa chiave restituisce la risposta originale, anche se lo
@@ -41,9 +41,10 @@ solo parte delle vendite. Non viene modificato il modello contabile della cassa.
 Test isolati: parser, quantità/date invalide, somma di righe dello stesso prodotto,
 replay, conflitto, annullamento, concorrenza con barriera prima della prenotazione,
 compensazione dopo errore di scrittura, totale su 501 vendite e retry UI dopo timeout.
-La concorrenza è verificata con Mongo simulato: non certifica failover/crash di un
-replica set reale. Nessuna riconciliazione o riparazione delle giacenze Atlas.
+Il 19 novembre sono passati 20 test con MongoDB 7 replica set locale, incluso il nuovo test BULK: quattro richieste concorrenti, due annullamenti concorrenti, operazione identica distinta e abort. La suite di certificazione include crash di processo, restore sintetico e primitive transazionali. Il failover multi-nodo non è incluso in questa esecuzione. Nessuna riconciliazione o riparazione delle giacenze Atlas.
 
 Il rollback del codice non richiede rimozione degli indici o dei metadata.
 Tornare al codice precedente riapre i difetti BULK: sospendere l'uso del BULK
 in caso di rollback, senza ripristinare automaticamente dati di magazzino.
+
+Gli storni BULK conservano la vendita originale in `vendite_storni`, nella stessa transazione dello stock e dello stato batch. I report legacy continuano a leggere solo vendite attive. Un batch incompleto blocca l’annullamento. La preview mostra stock corrente e previsto aggregando tutte le righe dello stesso codice.

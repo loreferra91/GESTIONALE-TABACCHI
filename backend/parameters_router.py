@@ -13,6 +13,7 @@ PARAM_BOUNDS = {
     "SOGLIA_ALLERT_PCT": (0.0, 1.0, "0 ≤ SOGLIA_ALLERT_PCT < 1"),
     "GIORNI_COPERTURA_MIN": (1.0, 365.0, "1 ≤ giorni ≤ 365"),
     "GIORNI_COPERTURA_TARGET": (1.0, 365.0, "1 ≤ giorni ≤ 365"),
+    "AUTO_ORDER_ML_ENABLED": (0.0, 2.0, "0 = riferimento attuale; 1 = ML validato"),
     "AUTO_ORDER_FINESTRA_GG": (3.0, 31.0, "3 ≤ giorni ≤ 30"),
     "AUTO_ORDER_FINESTRA_BREVE_GG": (3.0, 31.0, "3 ≤ giorni ≤ 30"),
     "AUTO_ORDER_FINESTRA_LUNGA_GG": (7.0, 91.0, "7 ≤ giorni ≤ 90"),
@@ -89,9 +90,9 @@ def create_parameters_router(
                 )
         if nome == "SCORTA_MINIMA_NEGOZIO_VENDING" and not float(body.valore).is_integer():
             raise HTTPException(422, "SCORTA_MINIMA_NEGOZIO_VENDING deve essere un numero intero")
-        if nome in {"AUTO_ORDER_3_1_ENABLED", "AUTO_ORDER_WEEKLY_FRIDAY"} and value not in (0, 1):
+        if nome in {"AUTO_ORDER_3_1_ENABLED", "AUTO_ORDER_WEEKLY_FRIDAY", "AUTO_ORDER_ML_ENABLED"} and value not in (0, 1):
             raise HTTPException(422, f"{nome} deve essere 0 oppure 1")
-        if nome in {"AUTO_ORDER_LEAD_TIME_GG", "AUTO_ORDER_REVIEW_PERIOD_GG", "AUTO_ORDER_MAX_ETA_IMPORT_GG"} and not float(body.valore).is_integer():
+        if nome in {"GIORNI_COPERTURA_TARGET", "AUTO_ORDER_LEAD_TIME_GG", "AUTO_ORDER_REVIEW_PERIOD_GG", "AUTO_ORDER_MAX_ETA_IMPORT_GG"} and not float(body.valore).is_integer():
             raise HTTPException(422, f"{nome} deve essere un numero intero di giorni")
 
         database = get_database()

@@ -8,6 +8,11 @@ from typing import Any, Callable, Dict
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from pymongo import ReturnDocument
 
+if __package__:
+    from .inventory_ledger import append_movement, remove_movement, movement_id
+else:
+    from inventory_ledger import append_movement, remove_movement, movement_id
+
 
 def create_csv_vending_sales_router(
     *,
@@ -73,7 +78,7 @@ def create_csv_vending_sales_router(
             "vendite": parsed["righe"],
         }
 
-    async def rollback_csv_import_sales(batch_id: str, session=None) -> Dict[str, Any]:
+    async def rollback_csv_import_sales(batch_id: str, session=None, *, reversal: bool = False) -> Dict[str, Any]:
         db = get_database()
         kwargs = session_kwargs(session)
         sales = await db.vendite.find(
@@ -116,11 +121,28 @@ def create_csv_vending_sales_router(
                         {"codice": codice}, {"$inc": {"venduti_vending": -1}}, **kwargs
                     )
             if undo_meta.get("vending_stock_decremented"):
-                await db.vending.update_one(
-                    {"id": undo_meta.get("vending_column_id")},
+                column = await db.vending.find_one({"id": undo_meta.get("vending_column_id")}, {"_id": 0}, **kwargs)
+                if not column:
+                    raise RuntimeError("Colonna vending della vendita non trovata durante l'annullo")
+                before = int(column.get("giacenza") or 0)
+                result = await db.vending.update_one(
+                    {"id": undo_meta.get("vending_column_id"), "giacenza": before},
                     {"$inc": {"giacenza": int(sale.get("quantita") or 0)}},
                     **kwargs,
                 )
+                if result.modified_count != 1:
+                    raise RuntimeError("Giacenza vending cambiata durante l'annullamento CSV")
+                original_id = movement_id("VENDITA_CSV", str(sale.get("id")), "VENDING", str(column["id"]))
+                if reversal:
+                    await append_movement(
+                        db, source="ANNULLAMENTO_CSV", source_id=str(sale.get("id")),
+                        location="VENDING", location_id=str(column["id"]),
+                        code=codice, column=sale.get("colonna"),
+                        delta=int(sale.get("quantita") or 0), before=before,
+                        reverses=original_id, session=session,
+                    )
+                else:
+                    await db.inventory_movements.delete_one({"_id": original_id}, **kwargs)
             if codice:
                 touched_codes.add(codice)
             if is_cash_payment(sale.get("pagamento")):
@@ -164,6 +186,17 @@ def create_csv_vending_sales_router(
                     "riferimento giacenza mancante per "
                     + ", ".join(stock_summary["colonne_senza_riferimento_giacenza"])
                 )
+            if stock_summary.get("colonne_riferimento_giacenza_ambiguo"):
+                details.append(
+                    "ricarica o ripristino non dimostra che le vendite precedenti siano già "
+                    "scalate: verificare la giacenza fisica di "
+                    + ", ".join(stock_summary["colonne_riferimento_giacenza_ambiguo"])
+                )
+            if stock_summary.get("colonne_vendite_precedenti_alla_giacenza"):
+                details.append(
+                    "vendite precedenti al conteggio fisico: riconciliare prima la "
+                    "giacenza di " + ", ".join(stock_summary["colonne_vendite_precedenti_alla_giacenza"])
+                )
             if stock_summary["errori_giacenza"]:
                 details.append("vendite superiori alla giacenza disponibile")
             raise HTTPException(409, "Import CSV bloccato: " + "; ".join(details))
@@ -193,6 +226,8 @@ def create_csv_vending_sales_router(
         for csv_row in parsed["righe"]:
             undo_meta: Dict[str, Any] = {}
             codice = ""
+            movement = None
+            row_sale_id = None
             try:
                 codice = csv_row["codice"]
                 nome = csv_row["nome"]
@@ -242,6 +277,10 @@ def create_csv_vending_sales_router(
                         if not column or not column.get("id"):
                             raise ValueError(f"colonna {colonna} non più disponibile")
                     if column:
+                        if not csv_row.get("scala_giacenza"):
+                            raise ValueError(f"vendita {colonna} priva di scarico giacenza")
+                        if column.get("giacenza_aggiornata_il") != csv_row.get("giacenza_versione"):
+                            raise ValueError(f"giacenza della colonna {colonna} cambiata dopo la verifica CSV")
                         if codice and column.get("codice") and str(column.get("codice")) != codice:
                             raise ValueError(
                                 f"colonna {colonna} associata a {column.get('codice')}, "
@@ -251,8 +290,13 @@ def create_csv_vending_sales_router(
                         undo_meta["vending_stock_decremented"] = False
                         undo_meta["vending_stock_skip_reason"] = csv_row.get("giacenza_motivo")
                         if csv_row.get("scala_giacenza"):
+                            before = int(column.get("giacenza") or 0)
+                            if before < 1:
+                                raise ValueError(f"giacenza insufficiente nella colonna {colonna}")
                             result = await db.vending.update_one(
-                                {"id": column["id"], "giacenza": {"$gte": 1}},
+                                {"id": column["id"], "codice": codice,
+                                 "giacenza_aggiornata_il": csv_row.get("giacenza_versione"),
+                                 "giacenza": before},
                                 {"$inc": {"giacenza": -1}},
                             )
                             if result.modified_count != 1:
@@ -304,6 +348,13 @@ def create_csv_vending_sales_router(
                     }
                 )
                 await db.vendite.insert_one(sale_doc)
+                row_sale_id = sale_doc["id"]
+                movement = await append_movement(
+                    db, source="VENDITA_CSV", source_id=sale_doc["id"],
+                    location="VENDING", location_id=str(column["id"]),
+                    code=codice, column=colonna, delta=-1, before=before,
+                    occurred_at=data_iso,
+                )
                 inserted += 1
                 payment_counts[payment] = payment_counts.get(payment, 0) + 1
                 payment_amounts[payment] = sum_money(
@@ -312,6 +363,9 @@ def create_csv_vending_sales_router(
                 if is_cash_payment(payment):
                     imported_cash = sum_money([imported_cash, price])
             except Exception as exc:
+                await remove_movement(db, movement)
+                if row_sale_id:
+                    await db.vendite.delete_one({"id": row_sale_id, "batch_id": batch_id})
                 if undo_meta.get("product_stock_adjusted"):
                     await db.prodotti.update_one(
                         {"codice": codice}, {"$inc": {"venduti_vending": -1}}
@@ -454,9 +508,74 @@ def create_csv_vending_sales_router(
             raise HTTPException(404, "Caricamento CSV non trovato o già annullato")
         batch = await db.vendite_bulk_imports.find_one({"id": batch_id}, {"_id": 0})
 
+        async def capture_standalone_state():
+            """Keep the batch's local state recoverable when Mongo has no transactions."""
+            sales = await db.vendite.find(
+                {"batch_id": batch_id, "sorgente": "CSV_VENDING"}
+            ).to_list(None)
+            codes = sorted({str(sale.get("codice")) for sale in sales if sale.get("codice")})
+            column_ids = sorted({
+                str((sale.get("undo_meta") or {}).get("vending_column_id"))
+                for sale in sales if (sale.get("undo_meta") or {}).get("vending_column_id")
+            })
+            movement_ids = []
+            for sale in sales:
+                column_id = str((sale.get("undo_meta") or {}).get("vending_column_id") or "")
+                if column_id:
+                    movement_ids.extend([
+                        movement_id(source, str(sale.get("id")), "VENDING", column_id)
+                        for source in ("VENDITA_CSV", "ANNULLAMENTO_CSV")
+                    ])
+            snapshot_ids = [str((batch or {}).get("accounting_snapshot_id") or "")]
+            current_snapshot = await db.vending_accounting_snapshots.find_one(
+                {"id": snapshot_ids[0]}
+            ) if snapshot_ids[0] else None
+            if current_snapshot and current_snapshot.get("previous_snapshot_id"):
+                snapshot_ids.append(str(current_snapshot["previous_snapshot_id"]))
+            selectors = {
+                "vendite": {"batch_id": batch_id, "sorgente": "CSV_VENDING"},
+                "prodotti": {"codice": {"$in": codes}},
+                "vending": {"id": {"$in": column_ids}},
+                "inventory_movements": {"id": {"$in": movement_ids}},
+                "cassa_vending_stato": {"id": "saldo"},
+                "vending_accounting_events": {"source_batch_id": batch_id},
+                "vending_accounting_state": {"id": accounting_state_id},
+                "vending_accounting_snapshots": {"id": {"$in": snapshot_ids}},
+            }
+            return {
+                name: (selector, await getattr(db, name).find(selector).to_list(None))
+                for name, selector in selectors.items()
+            }
+
+        async def restore_standalone_state(snapshot):
+            for name, (selector, documents) in snapshot.items():
+                collection = getattr(db, name)
+                original_ids = {document["_id"] for document in documents}
+                current = await collection.find(selector, {"_id": 1}).to_list(None)
+                for document in current:
+                    if document["_id"] not in original_ids:
+                        await collection.delete_one({"_id": document["_id"]})
+                for document in documents:
+                    await collection.replace_one(
+                        {"_id": document["_id"]}, document, upsert=True
+                    )
+
+        standalone_snapshot = None
+
         async def operation(session):
+            nonlocal standalone_snapshot
+            if session is None:
+                # Whole-document compensation can overwrite concurrent writes.
+                # It is safe only in the isolated in-memory test database.
+                delegate = getattr(db, "delegate", None)
+                if not type(delegate).__module__.startswith("mongomock"):
+                    raise HTTPException(
+                        503,
+                        "Annullamento CSV disponibile solo con transazioni MongoDB: riprova dopo averle abilitate",
+                    )
+                standalone_snapshot = await capture_standalone_state()
             kwargs = session_kwargs(session)
-            rollback = await rollback_csv_import_sales(batch_id, session)
+            rollback = await rollback_csv_import_sales(batch_id, session, reversal=True)
             cash_to_restore = float(rollback["contanti"])
             if cash_to_restore:
                 await adjust_vending_cash_balance(-cash_to_restore, session)
@@ -522,10 +641,14 @@ def create_csv_vending_sales_router(
         try:
             result = await run_transactionally(operation)
         except Exception as exc:
+            if standalone_snapshot is not None:
+                await restore_standalone_state(standalone_snapshot)
             await db.vendite_bulk_imports.update_one(
                 {"id": batch_id, "status": "annulling"},
                 {"$set": {"status": "active"}},
             )
+            if isinstance(exc, HTTPException) and exc.status_code == 503:
+                raise
             raise HTTPException(500, f"Impossibile annullare il CSV: {exc}") from exc
         return {
             "ok": True,

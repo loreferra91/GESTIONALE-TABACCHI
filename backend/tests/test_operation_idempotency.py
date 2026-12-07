@@ -61,6 +61,54 @@ def test_manual_order_rolls_back_history_when_product_is_missing(monkeypatch):
     assert count == 0
 
 
+def test_legacy_product_without_shop_stock_accepts_manual_and_bulk_receipts(monkeypatch):
+    database = AsyncMongoMockClient()["legacy_receipt_stock_test"]
+    monkeypatch.setattr(server, "db", database)
+
+    async def scenario():
+        await database.prodotti.insert_one({"id": "legacy-product", "codice": "P1", "descrizione": "Legacy"})
+        manual = await server.add_ordine(server.OrdineIn(
+            data="2026-10-27", codice="P1", descrizione="Legacy",
+            quantita=2, prezzo=1, idempotency_key="legacy-manual-receipt",
+        ))
+        # A second legacy row exercises the bulk path with the field still absent.
+        await database.prodotti.insert_one({"id": "legacy-bulk", "codice": "P2", "descrizione": "Legacy bulk"})
+        bulk = await server.bulk_carico(server.BulkOrdineIn(
+            idempotency_key="legacy-bulk-receipt",
+            righe=[{"codice": "P2", "quantita": 3, "prezzo": 1}],
+        ))
+        return manual, bulk, await database.prodotti.find_one({"codice": "P1"}), await database.prodotti.find_one({"codice": "P2"})
+
+    manual, bulk, first, second = asyncio.run(scenario())
+    assert manual["quantita"] == 2
+    assert bulk["caricate"] == 1
+    assert first["giacenza_negozio"] == 2
+    assert second["giacenza_negozio"] == 3
+
+
+def test_receipts_reject_explicit_null_shop_stock(monkeypatch):
+    database = AsyncMongoMockClient()["null_receipt_stock_test"]
+    monkeypatch.setattr(server, "db", database)
+
+    async def scenario():
+        await database.prodotti.insert_one({"id": "null-product", "codice": "P1", "descrizione": "Null", "giacenza_negozio": None})
+        with pytest.raises(HTTPException) as manual_error:
+            await server.add_ordine(server.OrdineIn(
+                data="2026-10-27", codice="P1", descrizione="Null",
+                quantita=2, prezzo=1, idempotency_key="null-manual-receipt",
+            ))
+        with pytest.raises(HTTPException) as bulk_error:
+            await server.bulk_carico(server.BulkOrdineIn(
+                idempotency_key="null-bulk-receipt",
+                righe=[{"codice": "P1", "quantita": 3, "prezzo": 1}],
+            ))
+        return manual_error.value, bulk_error.value, await database.prodotti.find_one({"codice": "P1"})
+
+    manual_error, bulk_error, product = asyncio.run(scenario())
+    assert manual_error.status_code == bulk_error.status_code == 409
+    assert product["giacenza_negozio"] is None
+
+
 def test_vending_single_restock_replay_is_once_only_and_mismatch_conflicts(monkeypatch):
     database = AsyncMongoMockClient()["vending_idempotency_test"]
     monkeypatch.setattr(server, "db", database)

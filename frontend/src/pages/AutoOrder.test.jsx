@@ -7,7 +7,7 @@ jest.mock("../components/Layout", () => ({ children, title }) => (
 
 jest.mock("../lib/api", () => ({
   API: "/api",
-  api: { get: jest.fn(), post: jest.fn(), patch: jest.fn() },
+  api: { get: jest.fn(), post: jest.fn(), patch: jest.fn(), put: jest.fn() },
   apiErrorMessage: (_error, fallback) => fallback,
 }));
 
@@ -92,6 +92,7 @@ beforeEach(async () => {
   global.IS_REACT_ACT_ENVIRONMENT = true;
   api.get.mockResolvedValue({ data: response });
   api.post.mockResolvedValue({ data: { ordinati: 2, duplicate: false } });
+  api.put.mockResolvedValue({ data: { nome: "GIORNI_COPERTURA_TARGET", valore: 21 } });
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -111,6 +112,15 @@ test("presenta il ciclo operativo senza import Excel obbligatorio", () => {
   expect(container.textContent).not.toContain("Import Excel");
   expect(container.querySelector('[data-testid="ao-pdf"]')).not.toBeNull();
   expect(container.querySelector('[data-testid="ao-excel"]')).not.toBeNull();
+});
+
+test("spiega il periodo dopo la consegna e lo salva prima del ricalcolo", async () => {
+  expect(container.textContent).toContain("Quanti giorni vuoi coprire dopo la consegna?");
+  const input = container.querySelector('[data-testid="ao-coverage-days"]');
+  await write(input, "21");
+  await act(async () => container.querySelector('[data-testid="ao-save-coverage"]').click());
+  expect(api.put).toHaveBeenCalledWith("/parametri/GIORNI_COPERTURA_TARGET", { valore: 21 });
+  expect(api.get.mock.calls.filter(([url]) => url === "/auto-order").length).toBe(2);
 });
 
 test("mostra il confronto 3.0 in sola lettura senza sostituire la conferma 2.0", async () => {
@@ -503,6 +513,32 @@ test("3.1 senza parametri validi resta disabilitato e mantiene fallback 2.0", as
   expect(container.querySelector('[data-testid="ao-use-2"]').getAttribute("aria-pressed")).toBe("true");
   expect(container.querySelector('[data-testid="ao-quantity-AUTO1"]').value).toBe("5");
   expect(container.textContent).toContain("Configurare il lead time reale del fornitore");
+});
+
+
+test("2.0 resta iniziale e 3.1 con lead fisso mostra la consegna prevista", async () => {
+  const forecast = {
+    mode: "CONFRONTO_SENZA_CONFERMA", operational_ready: true,
+    policy_snapshot_key: "auto-order-3-1:fixed-lead",
+    native_history_days: 90, operational_blockers: [],
+    summary: { pieces_2: 5, pieces_3: 3 },
+    rows: [{
+      codice: "AUTO1", quantita_suggerita: 3,
+      qualita_previsione: "OSSERVABILE", anomalie: [],
+      supplier_delivery_date: "2026-11-23",
+    }],
+  };
+  api.get.mockImplementation(url => Promise.resolve({ data: url === "/auto-order/confronto"
+    ? forecast : url === "/auto-order" ? response : [] }));
+  await act(async () => container.querySelector('[data-testid="ao-refresh"]').click());
+  expect(container.querySelector('[data-testid="ao-use-2"]').getAttribute("aria-pressed")).toBe("true");
+  expect(container.querySelector('[data-testid="ao-quantity-AUTO1"]').value).toBe("5");
+  await act(async () => container.querySelector('[data-testid="ao-use-3-1"]').click());
+  await act(async () => container.querySelector('[data-testid="ao-conferma"]').click());
+  const deliveryInput = [...container.querySelectorAll('input[type="date"]')]
+    .find(element => element.value === "2026-11-23");
+  expect(deliveryInput).toBeDefined();
+  expect(deliveryInput.readOnly).toBe(false);
 });
 
 

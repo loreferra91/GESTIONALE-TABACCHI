@@ -381,6 +381,7 @@ def isolated_db(monkeypatch):
         ricezioni_merce=FakeCollection(),
         rettifiche_inventario=FakeCollection(),
         audit_events=FakeCollection(),
+        inventory_movements=AsyncMongoMockClient()["stock_correction_test"].inventory_movements,
     )
     monkeypatch.setattr(server, "db", database)
     async def fake_backup(*_args, **_kwargs):
@@ -552,6 +553,111 @@ def test_confirming_pending_load_increments_smart_venue_once(monkeypatch):
     assert second["gia_confermato"] is True
     assert smart["smart_venue"] == 11
     assert movement["stato"] == "CONFERMATO"
+
+
+def test_smart_venue_confirmation_failure_restores_pending_balance(monkeypatch):
+    database = isolated_db(monkeypatch)
+
+    async def scenario():
+        await database.prodotti.insert_one({"codice": "P1", "descrizione": "Prodotto", "acquistati": 1, "giacenza_negozio": 1})
+        await database.smart_venue.insert_one({"id": "sv1", "codice": "P1", "smart_venue": 8})
+        receipt = await server.bulk_carico(server.BulkOrdineIn(
+            file_sorgente="TEST", righe=[{"codice": "P1", "quantita": 3, "prezzo": 5}],
+        ))
+        order_id = receipt["movimenti"][0]["id"]
+        original_update = database.storico_ordini.update_one
+
+        async def fail_confirmation(query, update, **kwargs):
+            if update.get("$set", {}).get("caricato_smart_venue") is True:
+                raise RuntimeError("write failed")
+            return await original_update(query, update, **kwargs)
+
+        database.storico_ordini.update_one = fail_confirmation
+        with pytest.raises(RuntimeError, match="write failed"):
+            await server.conferma_carico_smart_venue(order_id)
+        database.storico_ordini.update_one = original_update
+        after_failure = (
+            await database.smart_venue.find_one({"codice": "P1"}),
+            await database.smart_venue_movimenti.find_one({"ordine_id": order_id}),
+        )
+        retry = await server.conferma_carico_smart_venue(order_id)
+        return after_failure, retry, await database.smart_venue.find_one({"codice": "P1"})
+
+    (smart, movement), retry, final_smart = asyncio.run(scenario())
+    assert smart["smart_venue"] == 8
+    assert movement["stato"] == "PENDENTE"
+    assert retry["gia_confermato"] is False
+    assert final_smart["smart_venue"] == 11
+
+
+def test_bulk_receipt_replay_without_explicit_date(monkeypatch):
+    database = isolated_db(monkeypatch)
+
+    async def scenario():
+        await database.prodotti.insert_one({"codice": "P1", "descrizione": "Prodotto", "acquistati": 0, "giacenza_negozio": 0})
+        payload = server.BulkOrdineIn(idempotency_key="receipt-date-replay", righe=[{"codice": "P1", "quantita": 2, "prezzo": 1}])
+        first = await server.bulk_carico(payload)
+        second = await server.bulk_carico(payload)
+        return first, second, await database.prodotti.find_one({"codice": "P1"})
+
+    first, second, product = asyncio.run(scenario())
+    assert second["gia_registrato"] is True
+    assert second["batch_id"] == first["batch_id"]
+    assert product["giacenza_negozio"] == 2
+
+
+def test_bulk_receipt_replays_legacy_timestamp_fingerprint(monkeypatch):
+    database = isolated_db(monkeypatch)
+
+    async def scenario():
+        await database.prodotti.insert_one({"codice": "P1", "descrizione": "Prodotto", "acquistati": 0, "giacenza_negozio": 0})
+        payload = server.BulkOrdineIn(idempotency_key="receipt-legacy-replay", righe=[{"codice": "P1", "quantita": 2, "prezzo": 1}])
+        first = await server.bulk_carico(payload)
+        batch = await database.ricezioni_merce.find_one({"idempotency_key": "receipt-legacy-replay"})
+        from backend.orders_router import _canonical_fingerprint
+        await database.ricezioni_merce.update_one(
+            {"id": batch["id"]},
+            {"$set": {"request_fingerprint": _canonical_fingerprint({
+                "data": batch["data"], "file_sorgente": payload.file_sorgente,
+                "supplier_order_batch_key": None,
+                "righe": [{"codice": "P1", "quantita": 2, "prezzo": "1.0", "descrizione": ""}],
+            })}},
+        )
+        return first, await server.bulk_carico(payload)
+
+    first, replay = asyncio.run(scenario())
+    assert replay["gia_registrato"] is True
+    assert replay["batch_id"] == first["batch_id"]
+
+
+def test_failed_bulk_receipt_can_retry_same_key(monkeypatch):
+    database = isolated_db(monkeypatch)
+
+    async def scenario():
+        await database.prodotti.insert_one({"codice": "P1", "descrizione": "Prodotto", "acquistati": 0, "giacenza_negozio": 0})
+        payload = server.BulkOrdineIn(idempotency_key="receipt-failed-retry", righe=[{"codice": "P1", "quantita": 2, "prezzo": 1}])
+        original_update = database.prodotti.update_one
+        failed_once = False
+
+        async def fail_once(query, update, **kwargs):
+            nonlocal failed_once
+            if not failed_once:
+                failed_once = True
+                raise RuntimeError("temporary failure")
+            return await original_update(query, update, **kwargs)
+
+        database.prodotti.update_one = fail_once
+        with pytest.raises(RuntimeError, match="temporary failure"):
+            await server.bulk_carico(payload)
+        database.prodotti.update_one = original_update
+        failed = await database.ricezioni_merce.find_one({"idempotency_key": "receipt-failed-retry"})
+        retry = await server.bulk_carico(payload)
+        return failed, retry, await database.prodotti.find_one({"codice": "P1"})
+
+    failed, retry, product = asyncio.run(scenario())
+    assert failed["status"] == "failed"
+    assert retry["gia_registrato"] is False
+    assert product["giacenza_negozio"] == 2
 
 
 def test_historical_metadata_migration_is_dry_run_then_idempotent(monkeypatch):

@@ -7,6 +7,11 @@ from typing import Any, Dict, List
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+if __package__:
+    from .inventory_ledger import append_movement, remove_movement
+else:
+    from inventory_ledger import append_movement, remove_movement
+
 
 class GiacenzaRealeIn(BaseModel):
     giacenza_negozio: int
@@ -178,6 +183,7 @@ def create_real_stock_router(
             product_updated = False
             applied_columns = []
             adjustment_ids = []
+            ledger_documents = []
             try:
                 product_result = await database.prodotti.update_one(
                     {
@@ -260,6 +266,27 @@ def create_real_stock_router(
                         [dict(adjustment) for adjustment in adjustments],
                         **kwargs,
                     )
+                    by_location = {adjustment["ubicazione"]: adjustment for adjustment in adjustments}
+                    if "NEGOZIO" in by_location:
+                        adjustment = by_location["NEGOZIO"]
+                        ledger_documents.append(await append_movement(
+                            database, source="RETTIFICA_INVENTARIO", source_id=adjustment["id"],
+                            location="NEGOZIO", location_id=code, code=code,
+                            delta=adjustment["differenza"], before=old_shop,
+                            occurred_at=now, reason=reason, operator=operator,
+                            session=session,
+                        ))
+                    if "VENDING" in by_location:
+                        adjustment = by_location["VENDING"]
+                        for planned in vending_plan:
+                            ledger_documents.append(await append_movement(
+                                database, source="RETTIFICA_INVENTARIO", source_id=adjustment["id"],
+                                location="VENDING", location_id=str(planned["id"]),
+                                code=code, column=planned.get("colonna"),
+                                delta=planned["giacenza_nuova"] - planned["giacenza_precedente"],
+                                before=planned["giacenza_precedente"], occurred_at=now,
+                                reason=reason, operator=operator, session=session,
+                            ))
 
                 return {
                     "ok": True,
@@ -273,6 +300,8 @@ def create_real_stock_router(
                 }
             except Exception:
                 if session is None:
+                    for movement in reversed(ledger_documents):
+                        await remove_movement(database, movement)
                     if adjustment_ids:
                         await database.rettifiche_inventario.delete_many(
                             {"id": {"$in": adjustment_ids}}

@@ -7,6 +7,12 @@ import logging
 from fastapi import APIRouter, HTTPException
 
 
+if __package__:
+    from .business_time import business_day
+else:
+    from business_time import business_day
+
+
 def create_operations_router(
     *,
     get_database,
@@ -56,7 +62,7 @@ def create_operations_router(
                 delay = max(
                     0,
                     (
-                        datetime.now(timezone.utc).date()
+                        business_day()
                         - datetime.fromisoformat(latest_sales_day).date()
                     ).days,
                 )

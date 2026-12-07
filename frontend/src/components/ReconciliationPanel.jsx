@@ -115,10 +115,14 @@ export default function ReconciliationPanel() {
       <div className="mt-3 flex flex-wrap items-end gap-3">
         <label className="text-xs font-semibold text-slate-600">Da<input type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)} className="mt-1 block rounded border px-2 py-1 text-sm font-normal" /></label>
         <label className="text-xs font-semibold text-slate-600">A<input type="date" value={dateTo} onChange={e => setDateTo(e.target.value)} className="mt-1 block rounded border px-2 py-1 text-sm font-normal" /></label>
-        {report && <button type="button" onClick={() => {
-          const rows = report.dettagli || [];
-          const header = ["tipo", "raccolta", "riferimento", "messaggio"];
-          const csv = [header, ...rows.map(row => header.map(field => String(row[field] || "").replaceAll('"', '""')))]
+        {report && <button type="button" onClick={async () => {
+          let full;
+          try {
+            full = await api.get("/contabilita/riconciliazione", { params: { date_from: dateFrom || undefined, date_to: dateTo || undefined, dettagli_completi: true } });
+          } catch (failure) { setError(apiErrorMessage(failure, "Esportazione non riuscita")); return; }
+          const rows = full.data.dettagli || [];
+          const header = ["tipo", "gravita", "codice", "raccolta", "riferimento", "differenza", "messaggio"];
+          const csv = [header, ...rows.map(row => header.map(field => String(row[field] ?? "").replace(/^[=+@-]/, "\'$&").replaceAll('"', '""')))]
             .map(row => row.map(value => `"${value}"`).join(",")).join("\n");
           const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
           const link = document.createElement("a"); link.href = url; link.download = "riconciliazione.csv"; link.click(); URL.revokeObjectURL(url);
@@ -126,6 +130,7 @@ export default function ReconciliationPanel() {
       </div>
       {error && <p role="alert" className="mt-3 text-red-700">{error}</p>}
       {report && <div className="mt-4" aria-live="polite">
+        {report.riconciliazione_storica && <p className="mb-2 text-amber-800">{report.riconciliazione_storica.stato}: {report.riconciliazione_storica.motivo}</p>}
         <p className="font-semibold">
           {report.totale_segnalazioni
             ? `${report.totale_segnalazioni} segnalazioni da verificare`

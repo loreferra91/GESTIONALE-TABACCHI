@@ -13,8 +13,10 @@ from pymongo.errors import DuplicateKeyError
 
 try:
     from .money import NonNegativeMoney
+    from .inventory_ledger import append_movement, remove_movement
 except ImportError:  # pragma: no cover - direct module execution compatibility
     from money import NonNegativeMoney
+    from inventory_ledger import append_movement, remove_movement
 
 
 class OrdineStorico(BaseModel):
@@ -447,10 +449,19 @@ def create_orders_router(
 
             product_changed = False
             movement_id = None
+            stock_movement = None
             try:
                 if order.codice:
+                    before_product = await database.prodotti.find_one(
+                        {"codice": order.codice}, {"_id": 0, "codice": 1, "giacenza_negozio": 1}, **kwargs,
+                    )
+                    if not before_product:
+                        raise HTTPException(409, f"Prodotto {order.codice} non trovato")
+                    if "giacenza_negozio" in before_product and before_product["giacenza_negozio"] is None:
+                        raise HTTPException(409, f"Giacenza non valida per {order.codice}: correggi il prodotto prima del carico")
+                    before_stock = int(before_product.get("giacenza_negozio") or 0)
                     product_result = await database.prodotti.update_one(
-                        {"codice": order.codice},
+                        {"codice": order.codice, "giacenza_negozio": before_product.get("giacenza_negozio")},
                         {"$inc": {
                             "giacenza_negozio": order.quantita,
                             "acquistati": order.quantita,
@@ -460,6 +471,12 @@ def create_orders_router(
                     if product_result.matched_count != 1:
                         raise HTTPException(409, f"Prodotto {order.codice} non trovato")
                     product_changed = True
+                    stock_movement = await append_movement(
+                        database, source="CARICO_MANUALE", source_id=document["id"],
+                        location="NEGOZIO", location_id=order.codice, code=order.codice,
+                        delta=order.quantita, before=before_stock,
+                        operator=document["operatore"], session=session,
+                    )
                     if smart_venue_applicable:
                         movement_id = await create_pending_smart_movement(
                             order_id=document["id"], batch_id=None,
@@ -475,6 +492,7 @@ def create_orders_router(
                         document["smart_venue_movimento_id"] = movement_id
             except Exception:
                 if session is None:
+                    await remove_movement(database, stock_movement)
                     if movement_id:
                         await database.smart_venue_movimenti.delete_one(
                             {"id": movement_id}
@@ -535,11 +553,58 @@ def create_orders_router(
             if not movement:
                 raise HTTPException(409, "Movimento Smart Venue pendente non trovato")
             quantity = int(movement["quantita"])
-            updated_smart = await database.smart_venue.update_one({"codice": current["codice"]}, {"$inc": {"smart_venue": quantity}, "$set": {"updated_at": now}}, **kwargs)
-            if updated_smart.matched_count != 1: raise HTTPException(409, "Saldo Smart Venue cambiato durante la conferma")
-            changed = await database.smart_venue_movimenti.update_one({"id": movement["id"], "stato": "PENDENTE"}, {"$set": {"stato": "CONFERMATO", "saldo_successivo": None, "confirmed_at": now, "operatore": request_operator(request)}}, **kwargs)
-            if changed.matched_count != 1: raise HTTPException(409, "Movimento Smart Venue cambiato nel frattempo")
-            return await database.storico_ordini.update_one({"id": order_id, "caricato_smart_venue": {"$ne": True}}, {"$set": {"caricato_smart_venue": True, "smart_venue_stato": "CONFERMATO", "caricato_smart_venue_il": now, "caricato_smart_venue_da": request_operator(request)}}, **kwargs)
+            claim = str(uuid.uuid4())
+            acquired = await database.smart_venue_movimenti.update_one(
+                {"id": movement["id"], "stato": "PENDENTE"},
+                {"$set": {"stato": "IN_CONFERMA", "claim": claim}}, **kwargs,
+            )
+            if acquired.matched_count != 1:
+                raise HTTPException(409, "Movimento Smart Venue cambiato nel frattempo")
+            smart_changed = False
+            order_changed = False
+            try:
+                updated_smart = await database.smart_venue.update_one(
+                    {"codice": current["codice"]},
+                    {"$inc": {"smart_venue": quantity}, "$set": {"updated_at": now}}, **kwargs,
+                )
+                if updated_smart.matched_count != 1:
+                    raise HTTPException(409, "Saldo Smart Venue cambiato durante la conferma")
+                smart_changed = True
+                result = await database.storico_ordini.update_one(
+                    {"id": order_id, "caricato_smart_venue": {"$ne": True}, "annullato": {"$ne": True}},
+                    {"$set": {"caricato_smart_venue": True, "smart_venue_stato": "CONFERMATO",
+                              "caricato_smart_venue_il": now, "caricato_smart_venue_da": request_operator(request)}}, **kwargs,
+                )
+                if result.matched_count != 1:
+                    raise HTTPException(409, "Il carico è cambiato durante la conferma")
+                order_changed = True
+                changed = await database.smart_venue_movimenti.update_one(
+                    {"id": movement["id"], "stato": "IN_CONFERMA", "claim": claim},
+                    {"$set": {"stato": "CONFERMATO", "saldo_successivo": None,
+                              "confirmed_at": now, "operatore": request_operator(request)}, "$unset": {"claim": ""}}, **kwargs,
+                )
+                if changed.matched_count != 1:
+                    raise HTTPException(409, "Movimento Smart Venue cambiato nel frattempo")
+                return result
+            except Exception:
+                if session is None:
+                    if order_changed:
+                        await database.storico_ordini.update_one(
+                            {"id": order_id, "caricato_smart_venue_il": now},
+                            {"$set": {"caricato_smart_venue": current.get("caricato_smart_venue"),
+                                      "smart_venue_stato": current.get("smart_venue_stato"),
+                                      "caricato_smart_venue_il": current.get("caricato_smart_venue_il"),
+                                      "caricato_smart_venue_da": current.get("caricato_smart_venue_da")}},
+                        )
+                    if smart_changed:
+                        await database.smart_venue.update_one(
+                            {"codice": current["codice"]}, {"$inc": {"smart_venue": -quantity}},
+                        )
+                    await database.smart_venue_movimenti.update_one(
+                        {"id": movement["id"], "stato": "IN_CONFERMA", "claim": claim},
+                        {"$set": {"stato": "PENDENTE"}, "$unset": {"claim": ""}},
+                    )
+                raise
         result = await run_transactionally(confirm)
         if result.modified_count != 1:
             latest = await database.storico_ordini.find_one(
@@ -588,14 +653,14 @@ def create_orders_router(
             if not code or quantity <= 0:
                 raise HTTPException(409, "Movimento di carico non compensabile")
 
-            product = await database.prodotti.find_one({"codice": code}, {"_id": 1}, **kwargs)
+            product = await database.prodotti.find_one({"codice": code}, {"_id": 0, "giacenza_negozio": 1, "acquistati": 1}, **kwargs)
             if not product:
                 raise HTTPException(409, f"Prodotto {code} non trovato: annullamento bloccato")
 
             updated_product = await database.prodotti.update_one(
                 {
                     "codice": code,
-                    "giacenza_negozio": {"$gte": quantity},
+                    "giacenza_negozio": product.get("giacenza_negozio", 0),
                     "acquistati": {"$gte": quantity},
                 },
                 {"$inc": {"giacenza_negozio": -quantity, "acquistati": -quantity}},
@@ -607,7 +672,15 @@ def create_orders_router(
                     "Il prodotto è cambiato: la giacenza o gli acquistati non consentono l'annullamento",
                 )
 
+            stock_movement = None
             try:
+                stock_movement = await append_movement(
+                    database, source="ANNULLAMENTO_CARICO_MANUALE", source_id=order_id,
+                    location="NEGOZIO", location_id=code, code=code,
+                    delta=-quantity, before=int(product.get("giacenza_negozio") or 0),
+                    reverses=f"CARICO_MANUALE:{order_id}:NEGOZIO:{code}",
+                    operator=request_operator(request), session=session,
+                )
                 if order.get("smart_venue_applicabile"):
                     changed = await database.smart_venue_movimenti.update_one(
                         {"ordine_id": order_id, "stato": "PENDENTE"},
@@ -632,6 +705,7 @@ def create_orders_router(
                     raise HTTPException(409, "Movimento cambiato durante l'annullamento")
             except Exception:
                 if session is None:
+                    await remove_movement(database, stock_movement)
                     if order.get("smart_venue_applicabile"):
                         await database.smart_venue_movimenti.update_one(
                             {"ordine_id": order_id, "stato": "ANNULLATO"},
@@ -705,18 +779,30 @@ def create_orders_router(
         if not prepared:
             raise HTTPException(422, "Nessuna riga valida da caricare")
 
-        request_fingerprint = _canonical_fingerprint({
-            "data": data,
+        fingerprint_payload = {
+            "data": body.data,
             "file_sorgente": body.file_sorgente,
             "supplier_order_batch_key": body.supplier_order_batch_key,
             "righe": [{
                 "codice": row["codice"], "quantita": row["quantita"],
                 "prezzo": str(row["prezzo"]), "descrizione": row["descrizione"],
             } for row in prepared],
-        })
+        }
+        request_fingerprint = _canonical_fingerprint(fingerprint_payload)
+
+        def matches_fingerprint(existing_batch):
+            if existing_batch.get("request_fingerprint") == request_fingerprint:
+                return True
+            # Older receipts hashed their generated timestamp when data was omitted.
+            return bool(
+                body.data is None and existing_batch.get("data")
+                and existing_batch.get("request_fingerprint") == _canonical_fingerprint({
+                    **fingerprint_payload, "data": existing_batch["data"],
+                })
+            )
 
         def replay_batch(existing_batch):
-            if existing_batch.get("request_fingerprint") != request_fingerprint:
+            if not matches_fingerprint(existing_batch):
                 raise HTTPException(409, "Chiave idempotente già usata con dati differenti")
             if existing_batch.get("status") == "completed" and existing_batch.get("response"):
                 return {**existing_batch["response"], "gia_registrato": True}
@@ -726,7 +812,20 @@ def create_orders_router(
             {"idempotency_key": idempotency_key}, {"_id": 0}
         )
         if existing_batch:
-            return replay_batch(existing_batch)
+            if existing_batch.get("status") != "failed":
+                return replay_batch(existing_batch)
+            if not matches_fingerprint(existing_batch):
+                raise HTTPException(409, "Chiave idempotente già usata con dati differenti")
+            removed = await database.ricezioni_merce.delete_one({
+                "idempotency_key": idempotency_key, "status": "failed",
+                "request_fingerprint": existing_batch["request_fingerprint"],
+            })
+            if removed.deleted_count != 1:
+                latest = await database.ricezioni_merce.find_one(
+                    {"idempotency_key": idempotency_key}, {"_id": 0},
+                )
+                if latest:
+                    return replay_batch(latest)
 
         supplier_batch = None
         supplier_lines = {}
@@ -752,7 +851,7 @@ def create_orders_router(
         backup = await create_backup_snapshot(
             "Prima del carico merce",
             "pre-carico-merce",
-            ["prodotti", "storico_ordini", "smart_venue", "ricezioni_merce", "ordini_fornitore", "ordini_fornitore_righe"],
+            ["prodotti", "storico_ordini", "smart_venue", "ricezioni_merce", "ordini_fornitore", "ordini_fornitore_righe", "inventory_movements"],
         )
 
         async def persist_receipt(session):
@@ -773,6 +872,7 @@ def create_orders_router(
             created_products = 0
             movements = []
             rollback_actions = []
+            stock_movements = []
             supplier_updates = []
             try:
                 for row in prepared:
@@ -822,8 +922,11 @@ def create_orders_router(
                         )
 
                     if product:
+                        if "giacenza_negozio" in product and product["giacenza_negozio"] is None:
+                            raise HTTPException(409, f"Giacenza non valida per {code}: correggi il prodotto prima del carico")
+                        before_stock = int(product.get("giacenza_negozio") or 0)
                         update = await database.prodotti.update_one(
-                            {"codice": code},
+                            {"codice": code, "giacenza_negozio": product.get("giacenza_negozio")},
                             {"$inc": {
                                 "giacenza_negozio": quantity,
                                 "acquistati": quantity,
@@ -838,6 +941,7 @@ def create_orders_router(
                             ("existing_product", code, quantity)
                         )
                     else:
+                        before_stock = 0
                         new_product = product_model(
                             codice=code,
                             descrizione=row["descrizione"] or code,
@@ -855,6 +959,12 @@ def create_orders_router(
                             ("new_product", code, new_product["id"])
                         )
                         created_products += 1
+                    stock_movements.append(await append_movement(
+                        database, source="CARICO_BATCH", source_id=movement["id"],
+                        location="NEGOZIO", location_id=code, code=code,
+                        delta=quantity, before=before_stock,
+                        operator=operator, session=session,
+                    ))
                     inserted += 1
                     movements.append(movement)
 
@@ -917,6 +1027,8 @@ def create_orders_router(
                 return response
             except Exception:
                 if session is None:
+                    for stock_movement in reversed(stock_movements):
+                        await remove_movement(database, stock_movement)
                     if supplier_batch:
                         await database.ordini_fornitore.update_one(
                             {"id": supplier_batch["id"], "last_receipt_batch_id": batch_id},
@@ -1045,7 +1157,7 @@ def create_orders_router(
         backup = await create_backup_snapshot(
             "Prima dell'annullamento carico merce",
             "pre-annullamento-carico-merce",
-            ["prodotti", "storico_ordini", "smart_venue_movimenti", "ricezioni_merce", "ordini_fornitore", "ordini_fornitore_righe"],
+            ["prodotti", "storico_ordini", "smart_venue_movimenti", "ricezioni_merce", "ordini_fornitore", "ordini_fornitore_righe", "inventory_movements"],
         )
         now = datetime.now(timezone.utc).isoformat()
         operator = request_operator(request)
@@ -1061,16 +1173,21 @@ def create_orders_router(
                 raise HTTPException(409, "Il carico è cambiato nel frattempo")
 
             compensated_products = []
+            stock_movements = []
             cancelled_movements = []
             cancelled_orders = []
             supplier_reverted = []
             supplier_header_reverted = False
             try:
                 for code, quantity in quantities.items():
+                    before_product = await database.prodotti.find_one(
+                        {"codice": code}, {"_id": 0, "giacenza_negozio": 1}, **kwargs,
+                    )
+                    before_stock = int((before_product or {}).get("giacenza_negozio") or 0)
                     changed = await database.prodotti.update_one(
                         {
                             "codice": code,
-                            "giacenza_negozio": {"$gte": quantity},
+                            "giacenza_negozio": before_stock,
                             "acquistati": {"$gte": quantity},
                         },
                         {"$inc": {"giacenza_negozio": -quantity, "acquistati": -quantity}},
@@ -1079,6 +1196,12 @@ def create_orders_router(
                     if changed.matched_count != 1:
                         raise HTTPException(409, f"Il prodotto {code} è cambiato nel frattempo")
                     compensated_products.append((code, quantity))
+                    stock_movements.append(await append_movement(
+                        database, source="ANNULLAMENTO_CARICO_BATCH", source_id=f"{batch_id}:{code}",
+                        location="NEGOZIO", location_id=code, code=code,
+                        delta=-quantity, before=before_stock,
+                        operator=operator, session=session,
+                    ))
 
                 for order in smart_orders:
                     changed = await database.smart_venue_movimenti.update_one(
@@ -1157,6 +1280,8 @@ def create_orders_router(
                 return response
             except Exception:
                 if session is None:
+                    for stock_movement in reversed(stock_movements):
+                        await remove_movement(database, stock_movement)
                     if supplier_batch:
                         if supplier_header_reverted:
                             await database.ordini_fornitore.update_one(

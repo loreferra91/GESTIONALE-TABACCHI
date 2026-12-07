@@ -14,7 +14,7 @@ import sys
 # These are the source-of-truth v1 backup collection names in backup_router.py.
 BACKUP_COLLECTIONS = (
     "prodotti", "listino_adm", "vending", "storico_ordini", "parametri",
-    "db_storico_vend", "db_storico_vending_ext", "vendite",
+    "db_storico_vend", "db_storico_vending_ext", "vendite", "vendite_storni",
     "vendite_bulk_imports", "cassa_rapida_batches", "versamenti", "prelievi_vending",
     "scontrini_vending", "cassa_vending_stato", "vending_accounting_snapshots",
     "vending_accounting_state", "vending_accounting_events", "vending_operations",
@@ -22,16 +22,16 @@ BACKUP_COLLECTIONS = (
     "auto_order_import_state", "import_history", "adm_sync", "anomalie_ignorate",
     "smart_venue", "smart_venue_hidden", "smart_venue_values",
     "smart_venue_movimenti", "ricezioni_merce", "rettifiche_inventario",
-    "rettifiche_venduti", "reconciliation_cases", "audit_events",
+    "rettifiche_venduti", "reconciliation_cases", "audit_events", "inventory_movements",
 )
 OPTIONAL_COLLECTIONS = frozenset((
-    "vendite_bulk_imports", "cassa_rapida_batches", "vending_operations",
+    "vendite_storni", "vendite_bulk_imports", "cassa_rapida_batches", "vending_operations",
     "scontrini_vending", "cassa_vending_stato", "vending_accounting_snapshots",
     "vending_accounting_state", "vending_accounting_events",
     "accounting_baselines", "anomalie_ignorate", "smart_venue",
     "smart_venue_hidden", "smart_venue_values", "smart_venue_movimenti",
     "ricezioni_merce", "rettifiche_inventario", "rettifiche_venduti",
-    "reconciliation_cases", "audit_events", "auto_order_import_state",
+    "reconciliation_cases", "audit_events", "auto_order_import_state", "inventory_movements",
 ))
 MAX_BACKUP_BYTES = 20 * 1024 * 1024
 

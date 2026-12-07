@@ -553,6 +553,18 @@ def create_excel_import_router(
             set_import_progress(import_job_id, "failed", message, 10, 10)
             raise HTTPException(422, message)
 
+        # Legacy Excel sheets overwrite stock snapshots in bulk. Once the
+        # movement ledger has started, require the audited stock workflows.
+        if ("RIEP_VENDITA" in workbook.sheetnames or stock_sheet is not None
+                or "RICARICA VENDING" in workbook.sheetnames):
+            if await get_database().inventory_movements.count_documents({}, limit=1):
+                message = (
+                    "Import Excel con giacenze bloccato: il registro movimenti è attivo. "
+                    "Usa carico merce, ricarica vending o rettifica fisica per aggiornare la scorta."
+                )
+                set_import_progress(import_job_id, "failed", message, 10, 10)
+                raise HTTPException(409, message)
+
         set_import_progress(import_job_id, "running", "Creazione del backup di sicurezza", 2, 10)
         backup = await create_backup_snapshot(
             f"Prima import {file.filename or 'Excel'}",

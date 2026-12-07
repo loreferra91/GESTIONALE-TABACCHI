@@ -107,10 +107,11 @@ def fake_db(vending, prodotti, reserve=2):
     parametri = FakeListCollection([
         {"nome": "SCORTA_MINIMA_NEGOZIO_VENDING", "valore": reserve},
     ])
-    operations = AsyncMongoMockClient()["vending_test"].vending_operations
+    database = AsyncMongoMockClient()["vending_test"]
     return SimpleNamespace(
         vending=vending, prodotti=prodotti, parametri=parametri,
-        vending_operations=operations,
+        vending_operations=database.vending_operations,
+        inventory_movements=database.inventory_movements,
     )
 
 
@@ -235,7 +236,7 @@ def test_restock_fills_to_capacity_and_leaves_remaining_shop_stock(monkeypatch):
     assert vending.updates[0][1]["$set"]["giacenza_sorgente"] == "RICARICA"
     assert vending.updates[0][1]["$set"]["giacenza_aggiornata_il"]
     assert prodotti.updates == [
-        ({"codice": "P1", "giacenza_negozio": {"$gte": 4}}, {"$inc": {"giacenza_negozio": -2, "giacenza_vending": 2}})
+            ({"codice": "P1", "giacenza_negozio": 5}, {"$inc": {"giacenza_negozio": -2, "giacenza_vending": 2}})
     ]
 
 
@@ -299,7 +300,7 @@ def test_restock_accepts_partial_manual_quantity(monkeypatch):
     assert vending.updates[0][1]["$set"]["giacenza_sorgente"] == "RICARICA"
     assert vending.updates[0][1]["$set"]["giacenza_aggiornata_il"]
     assert prodotti.updates == [
-        ({"codice": "P1", "giacenza_negozio": {"$gte": 3}}, {"$inc": {"giacenza_negozio": -1, "giacenza_vending": 1}})
+            ({"codice": "P1", "giacenza_negozio": 10}, {"$inc": {"giacenza_negozio": -1, "giacenza_vending": 1}})
     ]
 
 
