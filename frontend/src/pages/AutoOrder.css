@@ -1,0 +1,116 @@
+.ao-table {
+  table-layout: fixed;
+}
+
+.ao-table th:nth-child(1) { width: 30%; }
+.ao-table th:nth-child(2) { width: 9%; }
+.ao-table th:nth-child(3) { width: 11%; }
+.ao-table th:nth-child(4) { width: 11%; }
+.ao-table th:nth-child(5) { width: 10%; }
+.ao-table th:nth-child(6) { width: 13%; }
+.ao-table th:nth-child(7) { width: 16%; }
+
+.ao-table td {
+  white-space: normal;
+}
+
+.ao-product-name,
+.ao-product-meta {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.ao-product-name {
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.ao-product-meta {
+  margin-top: 2px;
+  font-size: 11px;
+  color: #64748b;
+}
+
+.ao-table .ao-number {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ao-outcome-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+}
+
+.ao-outcome-line span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.ao-details-toggle {
+  margin-top: 2px;
+  color: #475569;
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.ao-detail-row td {
+  padding: 12px 16px;
+  background: #f8fafc;
+  color: #475569;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1150px) {
+  .ao-table,
+  .ao-table tbody,
+  .ao-table tr,
+  .ao-table td {
+    display: block;
+    width: 100%;
+  }
+
+  .ao-table thead { display: none; }
+
+  .ao-table tr:not(.ao-detail-row) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-bottom: 1px solid #e2e8f0;
+  }
+
+  .ao-table td {
+    min-width: 0;
+    border-bottom: 0;
+    padding: 8px 12px;
+  }
+
+  .ao-table .ao-product,
+  .ao-table .ao-outcome {
+    grid-column: 1 / -1;
+  }
+
+  .ao-table .ao-product { padding-top: 14px; }
+  .ao-table .ao-outcome { padding-bottom: 14px; }
+
+  .ao-table .ao-number {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    text-align: right;
+  }
+
+  .ao-table .ao-number::before {
+    content: attr(data-label);
+    color: #64748b;
+    font-family: 'IBM Plex Sans', sans-serif;
+    font-size: 11px;
+    font-weight: 600;
+    text-align: left;
+  }
+}

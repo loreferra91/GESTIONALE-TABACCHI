@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Layout from "../components/Layout";
 import { api, API, apiErrorMessage } from "../lib/api";
 import { Card, KpiCard, Badge, formatEur, formatNum } from "../components/UI";
@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import ConfirmDialog from "../components/ConfirmDialog";
 import { ChevronDown, Plus, Trash2 } from "lucide-react";
 import { shortCategory } from "../lib/categories";
+import "./AutoOrder.css";
 
 const receiptDateLabel = value => {
   const day = String(value || "").slice(0, 10);
@@ -41,6 +42,7 @@ export default function AutoOrder() {
   const [productSearch, setProductSearch] = useState("");
   const [manualQuantity, setManualQuantity] = useState("");
   const [planningOpen, setPlanningOpen] = useState(false);
+  const [expandedCode, setExpandedCode] = useState("");
   const [coverageDays, setCoverageDays] = useState("14");
   const [coverageSaving, setCoverageSaving] = useState(false);
   const scrollPositionRef = useRef(null);
@@ -378,12 +380,15 @@ export default function AutoOrder() {
 
   return (
     <Layout title="Auto-Order" subtitle="fabbisogno reale basato sulle vendite recenti">
-      <div className="mb-5 grid grid-cols-1 gap-3 rounded-md border border-slate-200 bg-white p-4 text-sm md:grid-cols-4">
+      <details className="mb-5 rounded-md border border-slate-200 bg-white p-4 text-sm">
+        <summary className="cursor-pointer font-semibold text-slate-700">Come funziona l’ordine</summary>
+        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-4">
         <div><b>1. Vendite</b><br/><span className="text-slate-500">Registra le vendite in negozio e acquisisci il CSV vending.</span></div>
         <div><b>2. Giacenze</b><br/><span className="text-slate-500">Controlla le scorte operative e le anomalie.</span></div>
         <div><b>3. Ordine</b><br/><span className="text-slate-500">Salva l’ordine fornitore; PDF ed Excel sono facoltativi.</span></div>
         <div><b>4. Carico</b><br/><span className="text-slate-500">Collega la ricezione all’ordine e aggiorna il magazzino.</span></div>
-      </div>
+        </div>
+      </details>
       {savedBatchKey && <p className="mb-4 rounded border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">Ordine fornitore confermato. Riferimento per Carico Merce: <code className="break-all select-all">{savedBatchKey}</code></p>}
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
@@ -611,68 +616,55 @@ export default function AutoOrder() {
       </div>
 
       <Card className="overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="data-table w-full">
-            <thead>
-              <tr>
-                <Th sortKey="codice" currentKey={sortKey} dir={sortDir} onClick={toggle}>Codice</Th>
-                <Th sortKey="descrizione" currentKey={sortKey} dir={sortDir} onClick={toggle}>Articolo</Th>
-                <Th sortKey="categoria" currentKey={sortKey} dir={sortDir} onClick={toggle}>Tipo</Th>
-                <Th sortKey="giacenza_negozio" currentKey={sortKey} dir={sortDir} onClick={toggle} align="right">Riman. neg.</Th>
-                <Th sortKey="venduti_vending" currentKey={sortKey} dir={sortDir} onClick={toggle} align="right">Vend. vending</Th>
-                <Th sortKey="giacenza_vending" currentKey={sortKey} dir={sortDir} onClick={toggle} align="right">Giac. vend.</Th>
-                <Th sortKey="magazzino_reale_lordo" currentKey={sortKey} dir={sortDir} onClick={toggle} align="right">Mag. reale</Th>
-                <Th sortKey="venduto_breve" currentKey={sortKey} dir={sortDir} onClick={toggle} align="right">Vend. {breveGg}gg</Th>
-                <Th sortKey="venduto_lungo" currentKey={sortKey} dir={sortDir} onClick={toggle} align="right">Vend. {lungoGg}gg</Th>
-                <Th sortKey="domanda_gg" currentKey={sortKey} dir={sortDir} onClick={toggle} align="right">Dom./gg</Th>
-                <Th sortKey="copertura_gg" currentKey={sortKey} dir={sortDir} onClick={toggle} align="right">Cop. min. (gg)</Th>
-                <Th sortKey="quantita_in_arrivo" currentKey={sortKey} dir={sortDir} onClick={toggle} align="right">In arrivo</Th>
-                <Th sortKey="target_scorta" currentKey={sortKey} dir={sortDir} onClick={toggle} align="right">Target</Th>
-                <Th sortKey="lotto_ordine" currentKey={sortKey} dir={sortDir} onClick={toggle} align="right">Lotto</Th>
-                <Th sortKey="qta_da_ordinare" currentKey={sortKey} dir={sortDir} onClick={toggle} align="right">Qta da ordinare</Th>
-                <Th sortKey="totale" currentKey={sortKey} dir={sortDir} onClick={toggle} align="right">Val. listino</Th>
-                <Th sortKey="stato" currentKey={sortKey} dir={sortDir} onClick={toggle}>Stato</Th>
-                <Th sortKey="motivo" currentKey={sortKey} dir={sortDir} onClick={toggle}>Calcolo</Th>
-                <th className="w-20">Azioni</th>
-              </tr>
-            </thead>
-            <tbody>
-              {loading && !data && <tr><td colSpan={19} className="text-center py-8 text-slate-400">Elaborazione…</td></tr>}
-              {righe.map(r => (
-                <tr key={r.codice} data-testid={`ao-row-${r.codice}`}>
-                  <td className="font-mono">{r.codice}</td>
-                  <td className="max-w-xs truncate">{r.descrizione}</td>
-                  <td><Badge tone="info">{r.categoria}</Badge></td>
-                  <td className={`font-mono text-right ${(r.giacenza_negozio||0) <= 0 ? 'text-red-600 font-bold' : ''}`}>{formatNum(r.giacenza_negozio ?? 0)}</td>
-                  <td className="font-mono text-right">{formatNum(r.venduti_vending ?? 0)}</td>
-                  <td className="font-mono text-right">{formatNum(r.giacenza_vending ?? 0)}</td>
-                  <td className={`font-mono text-right ${(r.magazzino_reale_lordo||0) < 0 ? 'text-red-600 font-bold' : (r.magazzino_reale_lordo||0) === 0 ? 'text-amber-700 font-bold' : ''}`}>{formatNum(r.magazzino_reale_lordo ?? 0)}</td>
-                  <td className="font-mono text-right">{formatNum(r.venduto_breve ?? r.venduto_10gg)}</td>
-                  <td className="font-mono text-right">{formatNum(r.venduto_lungo ?? r.venduto_30gg)}</td>
-                  <td className="font-mono text-right">{formatNum(r.domanda_gg, 2)}</td>
-                  <td className={`font-mono text-right ${r.copertura_gg !== null && r.copertura_gg < coperturaMin ? 'text-red-600 font-bold' : ''}`} title={`Negozio: ${r.copertura_negozio_gg ?? '∞'} gg · Vending: ${r.copertura_vending_gg ?? '∞'} gg`}>{r.copertura_gg === null ? '∞' : r.copertura_gg}</td>
-                  <td className="font-mono text-right" title={r.quantita_senza_data ? `${r.quantita_senza_data} pezzi ancora non riconciliati come arrivati o senza data futura affidabile` : ""}>{formatNum(r.quantita_in_arrivo || 0)}{r.quantita_senza_data ? " ⚠" : ""}</td>
-                  <td className="font-mono text-right">{formatNum(r.target_scorta)}</td>
-                  <td className="font-mono text-right">{r.lotto_ordine}</td>
-                  <td className="text-right">
-                    {draftCodes.has(r.codice) ? <input data-testid={`ao-quantity-${r.codice}`} type="number" min="1" step="1" value={r.qta_da_ordinare} onChange={e => changeQuantity(r.codice, e.target.value)} className="w-20 rounded border border-slate-300 px-2 py-1 text-right font-mono font-bold" aria-label={`Quantità ${r.descrizione}`} /> : "—"}
-                  </td>
-                  <td className="font-mono text-right font-semibold">{r.totale ? formatEur(r.totale) : "—"}</td>
-                  <td className="space-x-1"><Badge tone={r.stato === "ORDINA ORA" ? "error" : r.stato === "MONITORA" || r.stato === "CONTROLLO MANUALE" ? "warning" : r.stato === "ANOMALIA" ? "error" : "info"}>{r.stato}</Badge>{r.anomalia && r.stato !== "ANOMALIA" ? <Badge tone="error">ANOMALIA STOCK</Badge> : null}</td>
-                  <td className="min-w-64 text-xs">{r.motivo}</td>
-                  <td className="text-right">
+        <table className="data-table ao-table w-full">
+          <thead><tr>
+            <Th sortKey="descrizione" currentKey={sortKey} dir={sortDir} onClick={toggle}>Articolo</Th>
+            <Th sortKey="magazzino_reale_lordo" currentKey={sortKey} dir={sortDir} onClick={toggle} align="right">Scorta</Th>
+            <Th sortKey="venduto_lungo" currentKey={sortKey} dir={sortDir} onClick={toggle} align="right">Vend. {lungoGg}gg</Th>
+            <Th sortKey="copertura_gg" currentKey={sortKey} dir={sortDir} onClick={toggle} align="right">Copertura</Th>
+            <Th sortKey="quantita_in_arrivo" currentKey={sortKey} dir={sortDir} onClick={toggle} align="right">In arrivo</Th>
+            <Th sortKey="qta_da_ordinare" currentKey={sortKey} dir={sortDir} onClick={toggle} align="right">Da ordinare</Th>
+            <Th sortKey="stato" currentKey={sortKey} dir={sortDir} onClick={toggle}>Esito</Th>
+          </tr></thead>
+          <tbody>
+            {loading && !data && <tr><td colSpan={7} className="text-center py-8 text-slate-400">Elaborazione…</td></tr>}
+            {righe.map(r => (
+              <Fragment key={r.codice}>
+              <tr data-testid={`ao-row-${r.codice}`}>
+                <td className="ao-product" data-label="Articolo">
+                  <span className="ao-product-name" title={r.descrizione}>{r.descrizione}</span>
+                    <span className="ao-product-meta"><span className="font-mono">{r.codice}</span> · {shortCategory(r.categoria)}{r.motivo?.startsWith("AGGIUNTO MANUALMENTE") ? " · AGGIUNTO MANUALMENTE" : ""}</span>
+                </td>
+                <td className={`ao-number ${(r.magazzino_reale_lordo || 0) <= 0 ? "text-red-600 font-bold" : ""}`} data-label="Scorta">{formatNum(r.magazzino_reale_lordo ?? 0)}</td>
+                <td className="ao-number" data-label={`Vend. ${lungoGg}gg`}>{formatNum(r.venduto_lungo ?? r.venduto_30gg)}</td>
+                <td className={`ao-number ${r.copertura_gg !== null && r.copertura_gg < coperturaMin ? "text-red-600 font-bold" : ""}`} data-label="Copertura">{r.copertura_gg === null ? "∞" : `${formatNum(r.copertura_gg)} gg`}</td>
+                <td className="ao-number" data-label="In arrivo">{formatNum(r.quantita_in_arrivo || 0)}{r.quantita_senza_data ? <span className="text-amber-700" title={`${r.quantita_senza_data} pezzi senza data futura affidabile`}> ⚠</span> : null}</td>
+                <td className="ao-number" data-label="Da ordinare">
+                  {draftCodes.has(r.codice) ? <input data-testid={`ao-quantity-${r.codice}`} type="number" min="1" step="1" value={r.qta_da_ordinare} onChange={e => changeQuantity(r.codice, e.target.value)} className="w-20 rounded border border-slate-300 px-2 py-1 text-right font-mono font-bold" aria-label={`Quantità ${r.descrizione}`} /> : "—"}
+                </td>
+                <td className="ao-outcome" data-label="Esito">
+                  <div className="ao-outcome-line">
+                    <Badge tone={r.stato === "ORDINA ORA" ? "error" : r.stato === "MONITORA" || r.stato === "CONTROLLO MANUALE" ? "warning" : r.stato === "ANOMALIA" ? "error" : "info"}>{r.stato}</Badge>
                     {draftCodes.has(r.codice) ? (
                       <button data-testid={`ao-remove-${r.codice}`} onClick={() => removeRow(r.codice)} className="rounded p-2 text-red-600 hover:bg-red-50" aria-label={`Rimuovi ${r.descrizione}`} title="Rimuovi dall'ordine"><Trash2 size={16} /></button>
                     ) : (
                       <button data-testid={`ao-add-${r.codice}`} onClick={() => addRow(r.codice, Math.max(1, Number(r.lotto_ordine) || 1))} disabled={!canManuallyAdd(r)} className="rounded p-2 text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-30" aria-label={`Aggiungi ${r.descrizione}`} title={canManuallyAdd(r) ? "Aggiungi all'ordine" : r.motivo || "Articolo da verificare"}><Plus size={16} /></button>
                     )}
-                  </td>
-                </tr>
-              ))}
-              {!loading && !error && righe.length === 0 && <tr><td colSpan={19} className="text-center py-8 text-slate-400">Nessun articolo nella bozza con le categorie selezionate.</td></tr>}
-            </tbody>
-          </table>
-        </div>
+                  </div>
+                  {r.anomalia && r.stato !== "ANOMALIA" ? <Badge tone="error">ANOMALIA STOCK</Badge> : null}
+                  <button type="button" className="ao-details-toggle" aria-expanded={expandedCode === r.codice} onClick={() => setExpandedCode(current => current === r.codice ? "" : r.codice)}>Dettagli</button>
+                </td>
+              </tr>
+              {expandedCode === r.codice && <tr className="ao-detail-row"><td colSpan={7}>
+                <div className="font-medium text-slate-800">{r.motivo}</div>
+                <div>Negozio {formatNum(r.giacenza_negozio ?? 0)} · Vending {formatNum(r.giacenza_vending ?? 0)} · Vendite {breveGg}gg {formatNum(r.venduto_breve ?? r.venduto_10gg)} · Domanda/giorno {formatNum(r.domanda_gg, 2)}</div>
+                <div>Target {formatNum(r.target_scorta)} · Lotto {formatNum(r.lotto_ordine)} · Valore listino {r.totale ? formatEur(r.totale) : "—"}</div>
+              </td></tr>}
+              </Fragment>
+            ))}
+            {!loading && !error && righe.length === 0 && <tr><td colSpan={7} className="text-center py-8 text-slate-400">Nessun articolo nella bozza con le categorie selezionate.</td></tr>}
+          </tbody>
+        </table>
       </Card>
       <ConfirmDialog
         open={confirmOpen}
