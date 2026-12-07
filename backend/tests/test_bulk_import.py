@@ -128,24 +128,36 @@ def test_bulk_sales_can_be_undone_and_stock_is_restored(monkeypatch):
             ],
         ))
         product_after_import = await database.prodotti.find_one({"codice": "P1"}, {"_id": 0})
+        second_after_import = await database.prodotti.find_one({"codice": "P2"}, {"_id": 0})
         latest = await server.ultimo_bulk_vendite()
         undone = await server.annulla_bulk_vendite(imported["batch_id"])
         product_after_undo = await database.prodotti.find_one({"codice": "P1"}, {"_id": 0})
+        second_after_undo = await database.prodotti.find_one({"codice": "P2"}, {"_id": 0})
+        movements = await database.inventory_movements.find({}, {"_id": 0}).to_list(None)
         remaining_sales = await database.vendite.find({"batch_id": imported["batch_id"]}).to_list(10)
         metadata = await database.vendite_bulk_imports.find_one({"id": imported["batch_id"]}, {"_id": 0})
         latest_after_undo = await server.ultimo_bulk_vendite()
-        return imported, product_after_import, latest, undone, product_after_undo, remaining_sales, metadata, latest_after_undo
+        return imported, product_after_import, second_after_import, latest, undone, product_after_undo, second_after_undo, movements, remaining_sales, metadata, latest_after_undo
 
-    imported, product_after_import, latest, undone, product_after_undo, remaining_sales, metadata, latest_after_undo = asyncio.run(scenario())
+    imported, product_after_import, second_after_import, latest, undone, product_after_undo, second_after_undo, movements, remaining_sales, metadata, latest_after_undo = asyncio.run(scenario())
 
     assert imported["inseriti"] == 2
     assert imported["batch_id"]
     assert product_after_import["giacenza_negozio"] == 8
     assert product_after_import["venduti_negozio"] == 2
+    assert second_after_import["giacenza_negozio"] == 3
     assert latest["id"] == imported["batch_id"]
     assert undone["rimossi"] == 2
     assert product_after_undo["giacenza_negozio"] == 10
     assert product_after_undo["venduti_negozio"] == 0
+    assert second_after_undo["giacenza_negozio"] == 4
+    assert second_after_undo["venduti_negozio"] == 0
+    assert sorted((row["source"], row["code"], row["delta"]) for row in movements) == [
+        ("ANNULLAMENTO_BULK", "P1", 2),
+        ("ANNULLAMENTO_BULK", "P2", 1),
+        ("VENDITA_BULK", "P1", -2),
+        ("VENDITA_BULK", "P2", -1),
+    ]
     assert remaining_sales == []
     assert metadata["status"] == "annulled"
     assert latest_after_undo is None
@@ -170,6 +182,49 @@ def test_bulk_sales_cannot_be_undone_twice(monkeypatch):
         asyncio.run(scenario())
 
     assert exc.value.status_code == 404
+
+
+def test_bulk_undo_failure_restores_all_sales_and_balances_before_retry(monkeypatch):
+    database = AsyncMongoMockClient()["bulk_undo_partial_failure_test"]
+    monkeypatch.setattr(server, "db", database)
+
+    async def scenario():
+        await database.prodotti.insert_many([
+            {"codice": "P1", "giacenza_negozio": 10, "venduti_negozio": 0},
+            {"codice": "P2", "giacenza_negozio": 7, "venduti_negozio": 0},
+        ])
+        imported = await server.bulk_vendite(server.BulkVenditaIn(righe=[
+            {"codice": "P1", "quantita": 2}, {"codice": "P2", "quantita": 3},
+        ]))
+        collection_type = type(database.vendite)
+        original_delete = collection_type.delete_one
+        calls = 0
+
+        async def fail_second_sale(collection, *args, **kwargs):
+            nonlocal calls
+            if collection.name == "vendite":
+                calls += 1
+                if calls == 2:
+                    raise RuntimeError("simulated second-sale failure")
+            return await original_delete(collection, *args, **kwargs)
+
+        monkeypatch.setattr(collection_type, "delete_one", fail_second_sale)
+        with pytest.raises(HTTPException) as exc:
+            await server.annulla_bulk_vendite(imported["batch_id"])
+        assert exc.value.status_code == 500
+        assert (await database.vendite_bulk_imports.find_one({"id": imported["batch_id"]}))["status"] == "active"
+        assert await database.vendite.count_documents({"batch_id": imported["batch_id"]}) == 2
+        assert await database.vendite_storni.count_documents({"batch_id": imported["batch_id"]}) == 0
+        assert await database.inventory_movements.count_documents({"source": "ANNULLAMENTO_BULK"}) == 0
+        assert [(row["giacenza_negozio"], row["venduti_negozio"]) for row in
+                await database.prodotti.find({}, {"_id": 0}).sort("codice").to_list(None)] == [(8, 2), (4, 3)]
+
+        monkeypatch.setattr(collection_type, "delete_one", original_delete)
+        assert (await server.annulla_bulk_vendite(imported["batch_id"]))["rimossi"] == 2
+        assert [(row["giacenza_negozio"], row["venduti_negozio"]) for row in
+                await database.prodotti.find({}, {"_id": 0}).sort("codice").to_list(None)] == [(10, 0), (7, 0)]
+
+    asyncio.run(scenario())
 
 
 def test_bulk_sales_reject_unknown_product_without_partial_writes(monkeypatch):
@@ -404,4 +459,40 @@ def test_bulk_undo_blocks_incoherent_counter_without_partial_restore(monkeypatch
         assert await database.audit_events.count_documents({}) == 0
         batch = await database.vendite_bulk_imports.find_one({"id": imported["batch_id"]})
         assert batch["status"] == "active"
+    asyncio.run(scenario())
+
+def test_bulk_undo_archives_original_and_rejects_incomplete_batch(monkeypatch):
+    database = AsyncMongoMockClient()['bulk_archive_test']
+    monkeypatch.setattr(server, 'db', database)
+    async def scenario():
+        await database.prodotti.insert_one({'codice': 'P1', 'giacenza_negozio': 10, 'venduti_negozio': 0})
+        body = server.BulkVenditaIn(idempotency_key='archive-bulk-key', righe=[{'codice': 'P1', 'quantita': 2}])
+        result = await server.bulk_vendite(body)
+        original = await database.vendite.find_one({}, {'_id': 0})
+        await database.vendite_bulk_imports.update_one({'id': result['batch_id']}, {'$set': {'inseriti': 2}})
+        with pytest.raises(HTTPException) as exc:
+            await server.annulla_bulk_vendite(result['batch_id'])
+        assert exc.value.status_code == 409
+        assert (await database.prodotti.find_one({}))['giacenza_negozio'] == 8
+        assert await database.vendite_storni.count_documents({}) == 0
+        await database.vendite_bulk_imports.update_one({'id': result['batch_id']}, {'$set': {'inseriti': 1}})
+        await server.annulla_bulk_vendite(result['batch_id'])
+        archive = await database.vendite_storni.find_one({})
+        assert archive['vendita_originale'] == original
+        assert archive['operatore'] == 'operatore-locale'
+    asyncio.run(scenario())
+
+
+def test_manual_idempotency_conflicting_payload_is_rejected(monkeypatch):
+    database = AsyncMongoMockClient()['manual_fingerprint_test']
+    monkeypatch.setattr(server, 'db', database)
+    async def scenario():
+        await database.prodotti.insert_one({'codice': 'P1', 'giacenza_negozio': 10, 'venduti_negozio': 0})
+        body = server.VenditaIn(data='2026-11-19', codice='P1', quantita=2, importo=10)
+        original = await server.add_vendita(body, 'manual-fingerprint-key')
+        assert await server.add_vendita(body, 'manual-fingerprint-key') == original
+        with pytest.raises(HTTPException) as exc:
+            await server.add_vendita(body.model_copy(update={'quantita': 3}), 'manual-fingerprint-key')
+        assert exc.value.status_code == 409
+        assert (await database.prodotti.find_one({}))['giacenza_negozio'] == 8
     asyncio.run(scenario())

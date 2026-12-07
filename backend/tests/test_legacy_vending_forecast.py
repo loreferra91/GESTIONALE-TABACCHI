@@ -123,7 +123,8 @@ def test_route_uses_reconciliation_and_invalidates_snapshot_without_mutations(mo
             dict(id=f'shop-{i}', codice='AMMS338', data=(today - timedelta(days=i)).isoformat(),
                  quantita=2, canale='NEGOZIO', sorgente='MANUALE') for i in range(90)
         ])
-        await db.vending.insert_one({**columns[0], 'codice': 'AMMS338', 'capacita_max': 20})
+        await db.vending.insert_one({**columns[0], 'id': 'vending-a07', 'codice': 'AMMS338', 'capacita_max': 20})
+        await db.prodotti.insert_one({'codice': 'AMMS338', 'giacenza_negozio': 2})
         await db.vending_accounting_events.insert_many(events)
         ao = dict(planning_day=today.isoformat(), snapshot_key='inventory', data_quality='DATI_AFFIDABILI',
                   parametri={'AUTO_ORDER_3_1_ENABLED': 1, 'AUTO_ORDER_WEEKLY_FRIDAY': 1},

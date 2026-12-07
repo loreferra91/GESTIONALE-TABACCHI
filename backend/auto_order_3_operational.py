@@ -91,6 +91,8 @@ def policy_snapshot(ao: dict, comparison: dict) -> str:
         "enabled": int(params.get("AUTO_ORDER_3_1_ENABLED") or 0),
         "lead": int(params.get("AUTO_ORDER_LEAD_TIME_GG") or 0),
         "review": int(params.get("AUTO_ORDER_REVIEW_PERIOD_GG") or 0),
+        "coverage_days_after_delivery": int(params.get("GIORNI_COPERTURA_TARGET") or 14),
+        "ml_enabled": int(params.get("AUTO_ORDER_ML_ENABLED") or 0),
         "weekly_friday": int(params.get("AUTO_ORDER_WEEKLY_FRIDAY") or 0),
         "delivery_schedule": comparison.get("delivery_schedule"),
         "quality": ao.get("data_quality"),

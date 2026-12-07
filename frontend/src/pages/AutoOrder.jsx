@@ -12,6 +12,8 @@ const receiptDateLabel = value => {
   const day = String(value || "").slice(0, 10);
   return /^\d{4}-\d{2}-\d{2}$/.test(day) ? day.split("-").reverse().join("/") : "data non disponibile";
 };
+const proposedDelivery = forecast => forecast?.delivery_schedule?.delivery_date
+  || forecast?.rows?.find(row => row.supplier_delivery_date)?.supplier_delivery_date || "";
 
 export default function AutoOrder() {
   const [data, setData] = useState(null);
@@ -39,6 +41,8 @@ export default function AutoOrder() {
   const [productSearch, setProductSearch] = useState("");
   const [manualQuantity, setManualQuantity] = useState("");
   const [planningOpen, setPlanningOpen] = useState(false);
+  const [coverageDays, setCoverageDays] = useState("14");
+  const [coverageSaving, setCoverageSaving] = useState(false);
   const scrollPositionRef = useRef(null);
   const [acknowledgePartial, setAcknowledgePartial] = useState(false);
   const [partialReason, setPartialReason] = useState("");
@@ -111,7 +115,7 @@ export default function AutoOrder() {
     orderPolicyRef.current = policy;
     setOrderPolicy(policy);
     setExpectedDelivery(policy === "AUTO_ORDER_3_1"
-      ? (forecast?.delivery_schedule?.delivery_date || "") : "");
+      ? proposedDelivery(forecast) : "");
     draftRowsRef.current = nextRows;
     originalDraftRef.current = JSON.stringify(nextRows.map(row => [row.codice, row.qta_da_ordinare]));
     setDraftRows(nextRows);
@@ -129,6 +133,7 @@ export default function AutoOrder() {
     try {
       const r = await api.get("/auto-order", { timeout: 20000 });
       setData(r.data);
+      setCoverageDays(String(r.data?.parametri?.GIORNI_COPERTURA_TARGET || 14));
       const comparisonRequest = api.get("/auto-order/confronto", { timeout: 30000 })
         .then(response => response.data?.mode === "CONFRONTO_SENZA_CONFERMA" ? response.data : null)
         .catch(() => { setComparisonError("Previsione 3.1 non disponibile: continua a usare 2.0."); return null; });
@@ -140,13 +145,13 @@ export default function AutoOrder() {
       }
       const forecast = await comparisonRequest;
       setComparison(forecast);
-      const preferred = orderPolicyRef.current || (forecast?.operational_ready ? "AUTO_ORDER_3_1" : "AUTO_ORDER_2");
+      const preferred = orderPolicyRef.current || "AUTO_ORDER_2";
       const selected = preferred === "AUTO_ORDER_3_1" && forecast?.operational_ready
         ? "AUTO_ORDER_3_1" : "AUTO_ORDER_2";
       orderPolicyRef.current = selected;
       setOrderPolicy(selected);
       setExpectedDelivery(selected === "AUTO_ORDER_3_1"
-        ? (forecast?.delivery_schedule?.delivery_date || "") : "");
+        ? proposedDelivery(forecast) : "");
       const nextRows = selected === "AUTO_ORDER_3_1" ? make31Draft(r.data, forecast) : (r.data.righe || []);
       draftRowsRef.current = nextRows;
       originalDraftRef.current = JSON.stringify(nextRows.map(row => [row.codice, row.qta_da_ordinare]));
@@ -166,6 +171,31 @@ export default function AutoOrder() {
     }
   }, []);
   useEffect(() => { load(); }, [load]);
+  useLayoutEffect(() => {
+    if (scrollPositionRef.current === null) return;
+    if (window.scrollY !== scrollPositionRef.current) window.scrollTo(0, scrollPositionRef.current);
+    scrollPositionRef.current = null;
+  }, [draftRows]);
+
+  const saveCoverage = async () => {
+    const days = Number(coverageDays);
+    if (!Number.isInteger(days) || days < 1 || days > 364) {
+      toast.error("Indica un numero intero di giorni tra 1 e 364.");
+      return;
+    }
+    if (JSON.stringify(draftRowsRef.current.map(row => [row.codice, row.qta_da_ordinare])) !== originalDraftRef.current &&
+        !window.confirm("La bozza ha modifiche non salvate. Ricalcolarla con il nuovo periodo?")) return;
+    setCoverageSaving(true);
+    try {
+      await api.put("/parametri/GIORNI_COPERTURA_TARGET", { valore: days });
+      await load();
+      toast.success("Periodo di copertura aggiornato. Proposte ricalcolate.");
+    } catch (err) {
+      toast.error(apiErrorMessage(err, "Impossibile salvare il periodo di copertura."));
+    } finally {
+      setCoverageSaving(false);
+    }
+  };
   useLayoutEffect(() => {
     if (scrollPositionRef.current === null) return;
     if (window.scrollY !== scrollPositionRef.current) window.scrollTo(0, scrollPositionRef.current);
@@ -498,11 +528,21 @@ export default function AutoOrder() {
       )}
 
       <Card className="mb-4 p-4" data-testid="ao-planning-comparison">
+        <div className="mb-4 rounded-lg border border-sky-200 bg-sky-50 p-3" data-testid="ao-coverage-setting">
+          <label htmlFor="ao-coverage-days" className="block text-sm font-bold text-slate-900">Quanti giorni vuoi coprire dopo la consegna?</label>
+          <p className="mb-2 text-xs text-slate-600">La previsione considera anche i giorni di attesa fino alla consegna. Cambiare questo valore ricalcola la bozza, senza creare un ordine.</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <input id="ao-coverage-days" data-testid="ao-coverage-days" type="number" min="1" max="364" step="1" value={coverageDays} onChange={event => setCoverageDays(event.target.value)} className="w-24 rounded border border-slate-300 px-2 py-2 text-right text-sm" />
+            <span className="text-sm text-slate-700">giorni dopo la consegna</span>
+            <button type="button" data-testid="ao-save-coverage" disabled={coverageSaving || loading || Number(coverageDays) === Number(data?.parametri?.GIORNI_COPERTURA_TARGET || 14)} onClick={saveCoverage} className="rounded bg-slate-900 px-3 py-2 text-sm font-semibold text-white disabled:opacity-40">{coverageSaving ? "Salvataggio…" : "Applica e ricalcola"}</button>
+          </div>
+          <p className="mt-2 text-xs text-slate-600">Previsore ML: {comparison?.ml_enabled_after_backtest ? "abilitato dopo verifica; ogni articolo lo usa solo se supera il riferimento nel proprio backtest" : "in valutazione; il calcolo operativo resta sul metodo attuale"}.</p>
+        </div>
         <button type="button" data-testid="ao-toggle-planning" aria-expanded={planningOpen} aria-controls="ao-planning-content" onClick={() => setPlanningOpen(open => !open)} className="flex w-full items-center justify-between gap-3 text-left text-lg font-bold text-slate-900">
           Previsione e pianificazione <ChevronDown size={20} className={`shrink-0 transition-transform ${planningOpen ? "rotate-180" : ""}`} />
         </button>
         <div id="ao-planning-content" hidden={!planningOpen}>
-        <p className="mt-1 text-sm text-slate-600">L'algoritmo 3.1 usa lo storico nativo, le scorte reali, le consegne e le ricariche vending. Le conferme vengono ricalcolate dal backend. Nessun acquisto è automatico.</p>
+        <p className="mt-1 text-sm text-slate-600">Il confronto 3.1 usa le vendite registrate, le scorte reali, le consegne e le ricariche vending. Il periodo impostato parte dalla consegna prevista. Il modello ML può proporre quantità solo dopo un backtest favorevole. Le conferme vengono ricalcolate dal backend. Nessun acquisto è automatico.</p>
         {comparison?.delivery_schedule && <div data-testid="ao-friday-schedule" className="mt-2 rounded border border-sky-200 bg-sky-50 p-3 text-sm text-slate-800">
           <p><b>Ordine settimanale tabacchi:</b> preferibilmente lunedì, entro mercoledì alle <b>11:00</b> (ora italiana) per ricevere venerdì della stessa settimana.</p>
           <p>Prossima consegna ammissibile: <b>{comparison.delivery_schedule.delivery_date}</b>. Termine ultimo per questa consegna: <b>{new Date(comparison.delivery_schedule.cutoff_datetime).toLocaleString("it-IT", { timeZone: "Europe/Rome" })}</b>.</p>
@@ -560,7 +600,7 @@ export default function AutoOrder() {
 
       <div data-testid="ao-calculation-note" hidden={!planningOpen} className="mb-4 rounded-md border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
         Domanda giornaliera: <b>{Math.round((data?.peso_breve ?? 0.7) * 100)}% ultimi {breveGg}gg + {Math.round((data?.peso_lungo ?? 0.3) * 100)}% ultimi {lungoGg}gg</b>{dataRiferimento ? <> fino al <b>{dataRiferimento}</b></> : null}.
-        Il magazzino reale è la <b>giacenza negozio fisica</b> registrata nella WebApp. Il fabbisogno complessivo considera separatamente vending e forniture con data entro l'orizzonte. Ordina sotto {coperturaMin}gg verso il target di {data?.parametri?.GIORNI_COPERTURA_TARGET || 14}gg, con sicurezza ×{data?.fattore_sicurezza || 1.15}.
+        Il magazzino reale è la <b>giacenza negozio fisica</b> registrata nella WebApp. Il fabbisogno complessivo considera separatamente vending e forniture con data entro l'orizzonte. Il metodo 2.0 usa il target di {data?.parametri?.GIORNI_COPERTURA_TARGET || 14}gg; il confronto 3.1 copre {comparison?.coverage_days_after_delivery || data?.parametri?.GIORNI_COPERTURA_TARGET || 14}gg dopo la consegna prevista, con sicurezza ×{data?.fattore_sicurezza || 1.15}.
         Il calcolo interpreta i dati reali: giacenza e carichi completati rappresentano ciò che è arrivato, le vendite rappresentano ciò che è uscito e la domanda recente viene usata per stimare il fabbisogno futuro. Solo le forniture senza data futura affidabile richiedono verifica manuale. Il valore listino non rappresenta il costo di acquisto.
         Ogni articolo venduto negli ultimi {lungoGg}gg viene analizzato; senza vendite e con scorta sotto il lotto viene segnalato per controllo manuale. La scorta minima facoltativa si gestisce in Magazzino → Prodotti.
       </div>

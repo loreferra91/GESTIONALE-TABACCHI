@@ -13,6 +13,11 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from pymongo.errors import DuplicateKeyError
 
+if __package__:
+    from .inventory_ledger import append_movement, remove_movement
+else:
+    from inventory_ledger import append_movement, remove_movement
+
 
 class _VendingOperationCollision(Exception):
     """Duplicate idempotency key detected after transaction abort."""
@@ -123,14 +128,14 @@ def create_vending_router(
         })
 
         product_updated = False
+        inserted_column = False
+        movements = []
         try:
             if payload.giacenza_iniziale:
                 result = await database.prodotti.update_one(
                     {
                         "codice": code,
-                        "giacenza_negozio": {
-                            "$gte": payload.giacenza_iniziale + reserve
-                        },
+                        "giacenza_negozio": available,
                     },
                     {"$inc": {
                         "giacenza_negozio": -payload.giacenza_iniziale,
@@ -145,7 +150,23 @@ def create_vending_router(
                     f"la colonna {column} è stata creata nel frattempo"
                 )
             await database.vending.insert_one(dict(document))
+            inserted_column = True
+            if payload.giacenza_iniziale:
+                movements.append(await append_movement(
+                    database, source="CREAZIONE_COLONNA", source_id=document["id"],
+                    location="NEGOZIO", location_id=code, code=code,
+                    delta=-payload.giacenza_iniziale, before=available,
+                ))
+                movements.append(await append_movement(
+                    database, source="CREAZIONE_COLONNA", source_id=document["id"],
+                    location="VENDING", location_id=document["id"], code=code,
+                    column=column, delta=payload.giacenza_iniziale, before=0,
+                ))
         except Exception as exc:
+            for movement in reversed(movements):
+                await remove_movement(database, movement)
+            if inserted_column:
+                await database.vending.delete_one({"id": document["id"]})
             if product_updated:
                 await database.prodotti.update_one(
                     {"codice": code},
@@ -273,7 +294,6 @@ def create_vending_router(
             raise HTTPException(422, "La giacenza non può essere negativa")
 
         database = get_database()
-
         async def correct(session):
             kwargs = session_kwargs(session)
             current = await database.vending.find_one({"id": column_id}, **kwargs)
@@ -299,7 +319,6 @@ def create_vending_router(
                 raise HTTPException(409, "Prodotto vending non trovato: correzione bloccata")
             if old_value == stock:
                 return response
-
             result = await database.vending.update_one(
                 {"id": column_id, "giacenza": current.get("giacenza", 0)},
                 {"$set": {
@@ -313,24 +332,44 @@ def create_vending_router(
                 raise HTTPException(
                     409, "La giacenza è cambiata nel frattempo: aggiorna la pagina e riprova"
                 )
-            await sync_product_vending_stock(code, session=session)
-
-            operator = (
-                str(getattr(request.state, "authenticated_user", "operatore-locale"))
-                if request is not None else "operatore-locale"
-            )
-            await database.audit_events.insert_one({
-                "id": str(uuid.uuid4()),
-                "created_at": datetime.now(timezone.utc).isoformat(),
-                "azione": "GIACENZA_CORRETTA",
-                "entita": "VENDING_COLONNA",
-                "entita_id": str(column_id),
-                "operatore": operator,
-                "prima": {"codice": code, "giacenza": old_value},
-                "dopo": {"codice": code, "giacenza": stock},
-                "idempotency_key": None,
-                "batch_id": None,
-            }, **kwargs)
+            movement = None
+            try:
+                movement = await append_movement(
+                    database, source="CORREZIONE_COLONNA", source_id=str(uuid.uuid4()),
+                    location="VENDING", location_id=column_id, code=code,
+                    column=current.get("colonna"), delta=stock - old_value,
+                    before=old_value, session=session,
+                )
+                await sync_product_vending_stock(code, session=session)
+                operator = (
+                    str(getattr(request.state, "authenticated_user", "operatore-locale"))
+                    if request is not None else "operatore-locale"
+                )
+                await database.audit_events.insert_one({
+                    "id": str(uuid.uuid4()),
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                    "azione": "GIACENZA_CORRETTA",
+                    "entita": "VENDING_COLONNA",
+                    "entita_id": str(column_id),
+                    "operatore": operator,
+                    "prima": {"codice": code, "giacenza": old_value},
+                    "dopo": {"codice": code, "giacenza": stock},
+                    "idempotency_key": None,
+                    "batch_id": None,
+                }, **kwargs)
+            except Exception:
+                if session is None:
+                    await remove_movement(database, movement)
+                    await database.vending.update_one(
+                        {"id": column_id, "giacenza": stock},
+                        {"$set": {
+                            "giacenza": old_value,
+                            "giacenza_aggiornata_il": current.get("giacenza_aggiornata_il"),
+                            "giacenza_sorgente": current.get("giacenza_sorgente"),
+                        }},
+                    )
+                    await sync_product_vending_stock(code)
+                raise
             return response
 
         return await run_transactionally(correct)
@@ -486,7 +525,7 @@ def create_vending_router(
                 raise HTTPException(409, "La colonna è cambiata nel frattempo: aggiorna la pagina e riprova")
             try:
                 product_result = await database.prodotti.update_one(
-                    {"codice": code, "giacenza_negozio": {"$gte": quantity + reserve}},
+                    {"codice": code, "giacenza_negozio": available},
                     {"$inc": {"giacenza_negozio": -quantity, "giacenza_vending": quantity}},
                     **kwargs,
                 )
@@ -508,7 +547,19 @@ def create_vending_router(
                 "giacenza_magazzino_residua": available - quantity,
                 "scorta_minima_negozio": reserve, "gia_registrato": False,
             }
+            movements = []
             try:
+                movements.append(await append_movement(
+                    database, source="RICARICA_SINGOLA", source_id=idempotency_key,
+                    location="NEGOZIO", location_id=code, code=code,
+                    delta=-quantity, before=available, session=session,
+                ))
+                movements.append(await append_movement(
+                    database, source="RICARICA_SINGOLA", source_id=idempotency_key,
+                    location="VENDING", location_id=column_id, code=code,
+                    column=column["colonna"], delta=quantity, before=stock,
+                    session=session,
+                ))
                 completed = await database.vending_operations.update_one(
                     {"idempotency_key": idempotency_key, "status": "processing"},
                     {"$set": {"status": "completed", "response": response,
@@ -519,6 +570,8 @@ def create_vending_router(
                     raise RuntimeError("stato idempotente della ricarica cambiato")
             except Exception:
                 if session is None:
+                    for movement in reversed(movements):
+                        await remove_movement(database, movement)
                     await database.prodotti.update_one(
                         {"codice": code},
                         {"$inc": {"giacenza_negozio": quantity, "giacenza_vending": -quantity}},
@@ -713,8 +766,9 @@ def create_vending_router(
                     applied_columns.append(item)
 
                 for code, quantity in requested_by_code.items():
+                    before_shop = int(products_by_code[code].get("giacenza_negozio") or 0)
                     result = await database.prodotti.update_one(
-                        {"codice": code, "giacenza_negozio": {"$gte": quantity + reserve}},
+                        {"codice": code, "giacenza_negozio": before_shop},
                         {"$inc": {"giacenza_negozio": -quantity, "giacenza_vending": quantity}},
                         **kwargs,
                     )
@@ -748,7 +802,24 @@ def create_vending_router(
                     "nuova_giacenza": item["giacenza"] + item["quantita"],
                 } for item in prepared],
             }
+            movements = []
             try:
+                for code, quantity in requested_by_code.items():
+                    movements.append(await append_movement(
+                        database, source="RICARICA_COMPLETA", source_id=idempotency_key,
+                        location="NEGOZIO", location_id=code, code=code,
+                        delta=-quantity,
+                        before=int(products_by_code[code].get("giacenza_negozio") or 0),
+                        session=session,
+                    ))
+                for item in prepared:
+                    movements.append(await append_movement(
+                        database, source="RICARICA_COMPLETA", source_id=idempotency_key,
+                        location="VENDING", location_id=item["id"],
+                        code=item["codice"], column=item["colonna"],
+                        delta=item["quantita"], before=item["giacenza"],
+                        session=session,
+                    ))
                 completed = await database.vending_operations.update_one(
                     {"idempotency_key": idempotency_key, "status": "processing"},
                     {"$set": {"status": "completed", "response": response,
@@ -759,6 +830,8 @@ def create_vending_router(
                     raise RuntimeError("stato idempotente del caricamento cambiato")
             except Exception as exc:
                 if session is None:
+                    for movement in reversed(movements):
+                        await remove_movement(database, movement)
                     for code, quantity in reversed(applied_products):
                         await database.prodotti.update_one(
                             {"codice": code}, {"$inc": {

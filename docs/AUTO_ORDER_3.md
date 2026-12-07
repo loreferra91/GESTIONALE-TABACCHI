@@ -218,10 +218,10 @@ In mancanza di tali verifiche: **PASS CON RISERVE, non pronto per produzione**.
 ## Passaggio operativo 3.1 — attivazione controllata
 
 La **policy attiva dell'ordine** è distinta dalla modalità di confronto.
-Il frontend sceglie 3.1 come bozza predefinita soltanto quando l'API restituisce
-`operational_ready=true`, altrimenti usa e segnala 2.0. L'operatore può
-selezionare esplicitamente il fallback 2.0; non cambia le quantità dell'ordine
-già salvato.
+Il frontend apre sempre la bozza 2.0. Quando l'API restituisce
+`operational_ready=true`, l'operatore può scegliere esplicitamente 3.1;
+se i controlli falliscono, 3.1 resta disabilitata. La scelta non cambia le
+quantità degli ordini già salvati.
 
 ### Prerequisiti obbligatori
 
@@ -234,6 +234,9 @@ Configurare nella pagina Parametri soltanto valori aziendali reali:
 Devono inoltre risultare `data_quality=DATI_AFFIDABILI` e almeno 60 giorni
 di storico nativo osservabile nella finestra di 90 giorni. Lo storico non prova
 la completezza dei flussi; il controllo operativo resta necessario.
+Per un prodotto creato di recente, la finestra osservabile inizia dalla sua
+data di creazione. La copertura dopo la consegna è il maggiore fra il target
+scelto dall'operatore e il periodo reale fino alla successiva revisione ordine.
 
 Gli articoli con quantità proposta positiva, qualità `OSSERVABILE`, senza
 anomalie, possono essere inclusi. Un articolo senza dati sufficienti o con
@@ -245,8 +248,8 @@ dalla conferma) e `motivi_blocco_3_1`. Il campo storico
 `pieces_3_calculated` e `pieces_3_blocked` distinguono il fabbisogno
 matematico dalla parte sospesa. Uno zero ordinabile con fabbisogno calcolato
 positivo indica un blocco esplicito, non scorta sufficiente.
-Se un articolo con fabbisogno o rischio non è certificabile, 3.1 non diventa
-la bozza operativa predefinita; il motivo è mostrato e resta disponibile 2.0.
+Se un articolo con fabbisogno o rischio non è certificabile, 3.1 resta
+disabilitata; il motivo è mostrato e resta disponibile 2.0.
 Il programma non sostituisce automaticamente una quantità 3.1 non verificata
 con una 2.0, anche quando la categoria risulta già selezionata.
 
@@ -272,15 +275,15 @@ l'ordine, non si fida delle quantità inviate dal browser e verifica:
 - attivazione esplicita, lead time, review period, qualità e giorni storici
 - snapshot 2.0 e 3.1 ancora correnti
 - prodotto ordinabile e senza anomalie
-- quantità positiva, multipla del lotto e non superiore al suggerimento 3.1
+- quantità positiva e multipla del lotto; l'eccedenza rispetto al suggerimento
+  3.1 richiede conferma esplicita
 - versione prodotto, giacenza e prezzo tramite CAS
 - chiave idempotente e transazione/rollback esistenti
 
 Le righe salvate contengono `policy_version`, `quantita_3_1_massima`,
 `modello_negozio` e `modello_vending` per riconciliazione e audit.
-PDF/Excel di un ordine 3.1 vengono esportati soltanto **dopo** la conferma
-dal batch salvato; non è consentito esportare una bozza tramite il validatore
-2.0 con quantità potenzialmente differenti.
+PDF/Excel di una bozza 3.1 usano il validatore 3.1 e gli snapshot correnti.
+Dopo la conferma, l'esportazione usa le righe salvate nel batch.
 
 ### Non coperto
 
@@ -343,6 +346,8 @@ manualmente** `AUTO_ORDER_LEAD_TIME_GG` o
 dinamica sopra. Se il calendario settimanale viene disattivato
 (`AUTO_ORDER_WEEKLY_FRIDAY=0`), tornano obbligatori i parametri
 di lead time e review period del fornitore.
+Con lead time fisso, se la data di consegna non è indicata, la conferma
+registra oggi più il lead time configurato come previsione iniziale.
 
 L'algoritmo non invia l'ordine a un fornitore, non crea ordini
 automaticamente e non aggiorna giacenze prima del carico fisico.

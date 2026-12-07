@@ -1,0 +1,9 @@
+{
+  "note": "Template documentale: encrypted_backup.py usa argomenti CLI e non legge questo JSON. Vedere backup-runner.service e il runbook.",
+  "db_name": "gestionale",
+  "mongodump_config": "/private/backup-source.yml",
+  "output_dir": "/independent-mounted-backup/gestionale",
+  "gpg_home": "/private/backup-public-keyring",
+  "recipient": "REPLACE_WITH_VERIFIED_FULL_GPG_FINGERPRINT",
+  "allow_production": true
+}

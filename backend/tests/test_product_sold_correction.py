@@ -35,7 +35,7 @@ def test_update_changes_shop_sold_stock_and_writes_audit(monkeypatch):
             "prezzo": 6.80,
             "venduti_negozio": 100,
             "venduti_vending": 5,
-            "giacenza_negozio": 12,
+            "giacenza_negozio": 32,
             "giacenza_vending": 4,
         }
         await database.prodotti.insert_one(original)
@@ -54,8 +54,8 @@ def test_update_changes_shop_sold_stock_and_writes_audit(monkeypatch):
     assert response["venduti_totale"] == 125
     assert product["venduti_negozio"] == 120
     assert product["venduti_vending"] == 5
-    assert response["giacenza_negozio"] == -8
-    assert product["giacenza_negozio"] == -8
+    assert response["giacenza_negozio"] == 12
+    assert product["giacenza_negozio"] == 12
     assert product["giacenza_vending"] == 4
     assert audit["valore_precedente"] == 100
     assert audit["valore_nuovo"] == 120
@@ -63,9 +63,25 @@ def test_update_changes_shop_sold_stock_and_writes_audit(monkeypatch):
     assert audit["prezzo_unitario"] == 6.8
     assert audit["importo_contabile"] == 136.0
     assert audit["delta_giacenza_negozio"] == -20
-    assert audit["giacenza_precedente"] == 12
-    assert audit["giacenza_nuova"] == -8
+    assert audit["giacenza_precedente"] == 32
+    assert audit["giacenza_nuova"] == 12
     assert audit["operatore"] == "test-operatore"
+
+
+def test_sold_correction_cannot_make_shop_stock_negative(monkeypatch):
+    database = isolated_db(monkeypatch)
+
+    async def exercise():
+        await database.prodotti.insert_one({"id": "p1", "codice": "P1", "venduti_negozio": 3, "giacenza_negozio": 1})
+        with pytest.raises(HTTPException) as exc:
+            await server.update_venduti_negozio(
+                "p1", server.VendutiNegozioIn(venduti_negozio=5, valore_atteso=3),
+                request_with_operator(),
+            )
+        assert exc.value.status_code == 409
+        assert (await database.prodotti.find_one({"id": "p1"}))["giacenza_negozio"] == 1
+        assert await database.rettifiche_venduti.count_documents({}) == 0
+    asyncio.run(exercise())
 
 
 def test_decrease_writes_negative_accounting_correction(monkeypatch):
@@ -163,3 +179,48 @@ def test_regular_product_update_preserves_both_sold_counters(monkeypatch):
     assert product["descrizione"] == "ACCENDINI NUOVI"
     assert product["venduti_negozio"] == 373
     assert product["venduti_vending"] == 29
+
+
+def test_product_code_change_rejects_assigned_vending_column(monkeypatch):
+    database = isolated_db(monkeypatch)
+
+    async def exercise():
+        await database.prodotti.insert_one({
+            "id": "product-1", "codice": "OLD", "descrizione": "Prodotto",
+            "giacenza_negozio": 0, "giacenza_vending": 4,
+        })
+        await database.vending.insert_one({
+            "id": "column-1", "colonna": "A01", "codice": "OLD", "giacenza": 4,
+        })
+        with pytest.raises(HTTPException) as error:
+            await server.update_prodotto("product-1", server.ProdottoIn(
+                codice="NEW", descrizione="Prodotto", giacenza_negozio=0,
+            ))
+        return error.value, await database.prodotti.find_one({"id": "product-1"})
+
+    error, product = asyncio.run(exercise())
+    assert error.status_code == 409
+    assert product["codice"] == "OLD"
+
+
+def test_legacy_product_without_shop_stock_can_be_updated(monkeypatch):
+    database = isolated_db(monkeypatch)
+
+    async def exercise():
+        await database.prodotti.insert_one({
+            "id": "legacy-product", "codice": "P1", "descrizione": "Legacy",
+        })
+        await server.update_prodotto("legacy-product", server.ProdottoIn(
+            codice="P1", descrizione="Updated", giacenza_negozio=0,
+        ))
+        return await database.prodotti.find_one({"id": "legacy-product"})
+
+    product = asyncio.run(exercise())
+    assert product["descrizione"] == "Updated"
+    assert product["giacenza_negozio"] == 0
+
+
+@pytest.mark.parametrize("field", ["acquistati", "venduti_negozio", "venduti_vending", "giacenza_negozio", "giacenza_vending"])
+def test_product_input_rejects_negative_inventory_values(field):
+    with pytest.raises(ValueError):
+        server.ProdottoIn(codice="P1", descrizione="Prodotto", **{field: -1})

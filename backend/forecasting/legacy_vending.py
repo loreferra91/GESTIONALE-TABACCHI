@@ -60,7 +60,7 @@ class LegacyVendingReconciler:
                 pass
         self.collector.add(row)
 
-    def finish(self, events, columns):
+    def finish(self, events, columns, *, include_group_evidence=False):
         ledger = defaultdict(list)
         key_counts = Counter(str(event.get("csv_event_key") or "") for event in events)
         for event in events:
@@ -74,6 +74,7 @@ class LegacyVendingReconciler:
                 unresolved.append(row)
         column_names = sorted({normalize_vending_column(c.get("colonna")) for c in columns} - {""})
         evidence = []
+        group_evidence = []
         raw_count = canonical_count = 0
         for signature, rows in sorted(groups.items()):
             codes = {str(r.get("codice") or "").strip() for r in rows}
@@ -140,9 +141,21 @@ class LegacyVendingReconciler:
             evidence.append({"codice": code, "compatibility_key": digest,
                              "raw_rows": len(rows),
                              "events": sorted((e["csv_event_key"], e["file_sha256"]) for e in candidates)})
+            if include_group_evidence:
+                group_evidence.append({
+                    "code": code, "column": column, "compatibility_key": digest,
+                    "sale_ids": sorted(str(r["id"]) for r in rows),
+                    "keyless_sale_ids": sorted(str(r["id"]) for r in rows if not r.get("csv_event_key")),
+                    "keyed_sale_ids": sorted(str(r["id"]) for r in rows if r.get("csv_event_key")),
+                    "keyed_stock_applied_ids": sorted(str(r["id"]) for r in rows
+                                                     if r.get("csv_event_key") and r.get("stock_effect_applied") is True),
+                    "event_keys": sorted(str(e["csv_event_key"]) for e in candidates),
+                    "raw_rows": len(rows), "canonical_events": len(candidates),
+                    "surplus_rows": len(rows) - len(candidates),
+                })
         for row in unresolved:
             self.collector.add(row)
-        return {
+        result = {
             "legacy_rows": sum(not r.get("csv_event_key") for r in self.legacy),
             "matched_rows": raw_count, "canonical_events": canonical_count,
             "duplicate_copies": raw_count - canonical_count,
@@ -150,3 +163,6 @@ class LegacyVendingReconciler:
             "products": sorted({e["codice"] for e in evidence}),
             "evidence_digest": hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest(),
         }
+        if include_group_evidence:
+            result["groups"] = group_evidence
+        return result

@@ -217,6 +217,11 @@ e ogni variazione entra nell'audit log.
 - Prima di import vendite negozio, import vendite vending e carichi merce vengono
   creati checkpoint limitati alle sole collezioni coinvolte.
 - La retention interna conserva 3 backup completi e 6 checkpoint settoriali.
+- I backup di un database reale richiedono un MongoDB che supporti letture
+  snapshot: tutte le collezioni sono lette dallo stesso istante. Su MongoDB
+  standalone il backup viene rifiutato. I backup creati prima di questa
+  protezione non possono essere certificati retroattivamente: crearne uno nuovo
+  prima di un ripristino.
 - I backup interni proteggono dagli errori operativi, ma risiedono nello stesso
   database MongoDB. Per una copia esterna usare periodicamente **Backup e
   scarica** nella pagina Parametri e conservare il file sul Mac.

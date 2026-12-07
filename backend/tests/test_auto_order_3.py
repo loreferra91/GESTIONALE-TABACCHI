@@ -5,11 +5,71 @@ import pytest
 
 from backend.auto_order_3_service import compare_policies
 from backend.forecasting.demand_models import NativeSalesAccumulator, native_daily_series
-from backend.forecasting.model_selection import choose_forecast, rolling_backtest, rotation_class
+from backend.forecasting.demand_models import ridge_regression
+from backend.forecasting.model_selection import choose_forecast, rolling_backtest, rotation_class, ml_backtest_gate
 from backend.replenishment.planning import plan_inventory
 
 
 TODAY = date(2026, 11, 10)
+
+
+def test_new_product_does_not_inherit_other_products_history():
+    active = {
+        "planning_day": TODAY.isoformat(),
+        "parametri": {"AUTO_ORDER_LEAD_TIME_GG": 2, "AUTO_ORDER_REVIEW_PERIOD_GG": 7},
+        "righe": [], "esclusi": [{
+            "codice": "NEW", "data_creazione_prodotto": TODAY.isoformat(),
+            "giacenza_negozio": 0, "giacenza_vending": 0, "lotto_ordine": 1,
+        }],
+    }
+    sales = [
+        {"codice": "OLD", "data": (TODAY - timedelta(days=89)).isoformat(),
+         "canale": "NEGOZIO", "quantita": 1},
+        {"codice": "NEW", "data": TODAY.isoformat(),
+         "canale": "NEGOZIO", "quantita": 10},
+    ]
+    row = compare_policies(active, sales)["rows"][0]
+    assert row["giorni_storico_osservabile"] == 1
+    assert row["qualita_previsione"] == "STORICO INSUFFICIENTE"
+    assert row["quantita_calcolata_3_1"] > 0
+    assert row["quantita_suggerita"] == 0
+
+
+def test_fixed_supplier_review_interval_extends_protection_when_longer_than_target():
+    active = {
+        "planning_day": TODAY.isoformat(),
+        "parametri": {"AUTO_ORDER_LEAD_TIME_GG": 2, "AUTO_ORDER_REVIEW_PERIOD_GG": 7,
+                     "GIORNI_COPERTURA_TARGET": 14},
+        "righe": [], "esclusi": [{"codice": "P", "giacenza_negozio": 1,
+                                  "giacenza_vending": 0, "lotto_ordine": 1}],
+    }
+    sales = [{"codice": "P", "data": (TODAY - timedelta(days=day)).isoformat(),
+              "canale": "NEGOZIO", "quantita": 1} for day in range(90)]
+    short = compare_policies(active, sales)
+    extended = compare_policies({**active, "parametri": {
+        **active["parametri"], "AUTO_ORDER_REVIEW_PERIOD_GG": 28}}, sales)
+    assert short["coverage_days_after_delivery"] == 14
+    assert extended["coverage_days_after_delivery"] == 28
+    assert extended["rows"][0]["quantita_suggerita"] > short["rows"][0]["quantita_suggerita"]
+
+
+def test_ridge_training_uses_only_prior_days_and_requires_explicit_promotion():
+    history = [2 + (day % 7 == 0) for day in range(90)]
+    first = ridge_regression(history)
+    assert first >= 0
+    assert ridge_regression(history) == first
+    assert ridge_regression(history + [100]) != first
+    shadow = choose_forecast(history)
+    assert "RIDGE REGOLARIZZATA" in shadow["backtest"]
+    assert shadow["model"] != "RIDGE REGOLARIZZATA"
+
+
+def test_ml_promotion_requires_aggregate_backtest_on_enough_series():
+    series = {"P1": {"NEGOZIO": [2] * 90, "VENDING": [0] * 90}}
+    result = ml_backtest_gate(series, {"P1": {"issues": []}})
+    assert result["origins"] == 28
+    assert result["series"] == 1
+    assert result["favorable"] is False
 
 
 def plan(**changes):

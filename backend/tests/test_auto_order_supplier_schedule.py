@@ -69,6 +69,7 @@ def test_friday_calendar_replaces_constant_lead_and_review_in_policy():
     assert tuesday_result["delivery_schedule"]["lead_days"] == 3
     assert late_result["delivery_schedule"]["lead_days"] == 9
     assert tuesday_result["delivery_schedule"]["review_days"] == 7
+    assert tuesday_result["coverage_days_after_delivery"] == 14
     assert readiness(active, {**tuesday_result, "native_history_days": 90})["operational_ready"] is True
     assert policy_snapshot(active, tuesday_result) != policy_snapshot(active, late_result)
 

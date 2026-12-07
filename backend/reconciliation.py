@@ -49,9 +49,10 @@ async def reconcile(database, payment_bucket, detail_limit=100, date_from=None, 
         if state not in RECONCILIATION_STATES:
             state = "aperta"
         state_counts[state] += 1
-        if len(findings) < detail_limit:
+        if detail_limit is None or len(findings) < detail_limit:
             findings.append({
-                "tipo": kind, "raccolta": collection,
+                "tipo": kind, "raccolta": collection, "gravita": "alta",
+                "codice": document.get("codice"),
                 "riferimento": str(document.get("id") or document.get("codice") or document.get("_id") or ""),
                 "messaggio": message, "fingerprint": fingerprint, "stato": state,
                 "nota": str(workflow.get("nota") or ""),
@@ -103,6 +104,8 @@ async def reconcile(database, payment_bucket, detail_limit=100, date_from=None, 
         value = stock("prodotti", doc, "giacenza_vending")
         products[str(doc.get("codice") or "").strip()].append((doc, value))
     for code, candidates in products.items():
+        if not code:
+            issue("CODICE_MANCANTE", "prodotti", candidates[0][0], "Prodotto senza codice operativo.")
         if len(candidates) > 1:
             issue("CODICE_PRODOTTO_DUPLICATO", "prodotti", candidates[0][0],
                   f"Codice {code} presente in {len(candidates)} prodotti: confronto giacenze non eseguito.")
@@ -111,12 +114,16 @@ async def reconcile(database, payment_bucket, detail_limit=100, date_from=None, 
         scanned["vending"] += 1
         value = stock("vending", doc, "giacenza")
         code = str(doc.get("codice") or "").strip()
+        capacity = stock("vending", doc, "capacita_max") if "capacita_max" in doc else None
+        if value is not None and capacity is not None and value > capacity:
+            issue("CAPACITA_VENDING", "vending", doc, "Stock superiore alla capacità della colonna.", differenza=value-capacity)
         if code:
             columns[code].append(value)
             if code not in products:
                 issue("COLONNA_ORFANA", "vending", doc, f"Il prodotto {code} associato alla colonna non esiste.")
     compared_products = 0
-    for code, values in columns.items():
+    for code in products:
+        values = columns.get(code, [])
         candidates = products.get(code, [])
         # Ambiguous or malformed data cannot establish an expected quantity.
         if len(candidates) != 1 or None in values or candidates[0][1] is None:
@@ -142,6 +149,7 @@ async def reconcile(database, payment_bucket, detail_limit=100, date_from=None, 
                     issue("IDENTITA_CSV_DUPLICATA", "vending_accounting_events", doc,
                           f"Identità {field} presente in più eventi: confronto ambiguo.")
                 events[key].append((doc, value))
+    identities = set()
     compared_sales = unmatched_sales = 0
     bulk_sales_by_batch = Counter()
     bulk_missing_batch_first_date = None
@@ -152,6 +160,12 @@ async def reconcile(database, payment_bucket, detail_limit=100, date_from=None, 
             continue
         scanned["vendite"] += 1
         value = amount("vendite", doc, "importo")
+        if str(doc.get("codice") or "").strip() not in products:
+            issue("MOVIMENTO_ORFANO", "vendite", doc, "Vendita senza prodotto collegato.")
+        identity = doc.get("id")
+        if identity and identity in identities:
+            issue("VENDITA_DUPLICATA", "vendite", doc, "Identificativo vendita duplicato.")
+        identities.add(identity)
         if not date_from and not date_to and doc.get("sorgente") == "BULK":
             batch_key = str(doc.get("batch_id") or "").strip()
             bulk_sales_by_batch[batch_key] += 1
@@ -277,6 +291,72 @@ async def reconcile(database, payment_bucket, detail_limit=100, date_from=None, 
                     issue("BULK_STORNO_AUDIT_INCOMPLETO", "vendite_bulk_imports", batch,
                           "Mancano documenti di audit per un batch annullato.",
                           registrato=actual, atteso=expected)
+
+    # Additional read-only checks for duplicated loads and supplier links.
+    # A filtered scan cannot certify whole POS batches, but it can compare an
+    # explicitly linked cash movement for batches with sales in the interval.
+    if date_from or date_to:
+        async for batch in database.cassa_rapida_batches.find({"status": "active"}):
+            linked_sales = await database.vendite.find({
+                "batch_id": batch.get("id"), "sorgente": "POS",
+            }).to_list(None)
+            if not any(in_date_range(row) for row in linked_sales):
+                continue
+            cash = await database.cassa.find_one({"id": batch.get("movimento_cassa_id")})
+            if not cash:
+                issue("INCASSO_POS_MANCANTE", "cassa_rapida_batches", batch,
+                      "Movimento cassa esplicitamente collegato non trovato.")
+                continue
+            cash_amount = amount("cassa", cash, "importo", signed=True)
+            try:
+                expected = sum((money_decimal(row.get("importo")) for row in linked_sales), Decimal("0.00"))
+            except (ValueError, TypeError):
+                continue
+            if cash_amount is not None and (
+                cash_amount != expected or
+                payment_bucket(cash.get("pagamento")) != payment_bucket(batch.get("pagamento"))
+            ):
+                issue("INCASSO_POS_DIVERSO", "cassa_rapida_batches", batch,
+                      "Incasso collegato diverso dalle vendite POS; non sommare le due rappresentazioni.",
+                      registrato=float(cash_amount), atteso=float(expected),
+                      differenza=float(cash_amount - expected))
+
+    for collection, key in (("ricezioni_merce", "idempotency_key"), ("storico_ordini", "id")):
+        seen = set()
+        async for doc in database[collection].find({}):
+            if doc.get(key) and doc[key] in seen:
+                issue("CARICO_DUPLICATO", collection, doc, f"Identità {key} duplicata.")
+            seen.add(doc.get(key))
+            if doc.get("codice") and str(doc["codice"]) not in products:
+                issue("MOVIMENTO_ORFANO", collection, doc, "Carico senza prodotto collegato.")
+    pending_smart = Counter()
+    async for movement in database.smart_venue_movimenti.find({"tipo": "CARICO_IN_ENTRATA", "stato": "PENDENTE"}):
+        quantity = stock("smart_venue_movimenti", movement, "quantita")
+        if quantity is not None:
+            pending_smart[str(movement.get("codice") or "")] += quantity
+    async for row in database.smart_venue.find({}):
+        code = str(row.get("codice") or "")
+        candidates = products.get(code, [])
+        if len(candidates) != 1:
+            issue("SMART_VENUE_NON_COLLEGATO", "smart_venue", row, "Codice Smart Venue senza prodotto univoco; verificare alias.")
+            continue
+        product, _ = candidates[0]
+        shop = stock("prodotti", product, "giacenza_negozio")
+        values = columns.get(code, [])
+        smart = stock("smart_venue", {**row, "smart_venue": row.get("smart_venue", row.get("rimanenze_smart", 0))}, "smart_venue")
+        if shop is not None and smart is not None and None not in values:
+            difference = smart - shop - sum(values)
+            if difference + pending_smart[code]:
+                issue("SMART_VENUE_DIFFERENZA", "smart_venue", row,
+                      "Saldo esterno diverso dallo stock fisico anche considerando carichi pendenti; verificare rettifiche e movimenti, nessuna riparazione automatica.",
+                      differenza=difference, carichi_pendenti=pending_smart[code])
+    async for line in database.ordini_fornitore_righe.find({}):
+        ordered = stock("ordini_fornitore_righe", line, "quantita_ordinata")
+        received = stock("ordini_fornitore_righe", line, "quantita_ricevuta")
+        if ordered is not None and received is not None and received > ordered:
+            issue("RICEZIONE_ECCESSIVA", "ordini_fornitore_righe", line, "Quantità ricevuta superiore a quella ordinata.", differenza=received-ordered)
+        if not await database.ordini_fornitore.find_one({"batch_key": line.get("batch_key")}):
+            issue("RIGA_ORDINE_ORFANA", "ordini_fornitore_righe", line, "Riferimento ordine non trovato.")
 
     pos_cash_by_batch = defaultdict(list)
     for name, field, signed in (
@@ -408,6 +488,7 @@ async def reconcile(database, payment_bucket, detail_limit=100, date_from=None, 
         )
 
     return {
+        "riconciliazione_storica": {"stato": "NON RICONCILIABILE", "motivo": "Mancano baseline inventariale verificata, cutover attestato e registro completo dei movimenti. Non si deduce lo stock da acquistati meno venduti."},
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "intervallo": {"da": date_from, "a": date_to},
         "copertura_finanziaria": financial_coverage,
@@ -427,7 +508,7 @@ async def reconcile(database, payment_bucket, detail_limit=100, date_from=None, 
         ],
         "limiti": [
             "Controllo in sola lettura, non certificazione contabile. Ripetere a operazioni ferme: le letture non sono una fotografia transazionale.",
-            "Le giacenze si confrontano solo per prodotti univoci con colonne associate; nessuna formula acquistati meno venduti.",
+            "Le giacenze vending si confrontano per prodotti univoci, anche senza colonne (atteso zero); nessuna formula acquistati meno venduti.",
             "Vendite CSV senza un evento univoco non sono errori: possono appartenere alla baseline storica. Eventi senza vendita sono ammessi dall'allineamento solo contabile.",
             "Non si confronta la cassa tecnica legacy con i saldi: baseline e copertura temporale non sono equivalenti. Non è un conteggio fisico del contante.",
             "Coerenza dei batch BULK verificata soltanto nell'analisi senza filtri data; annullamenti legacy senza versione audit non sono giudicati retroattivamente.",

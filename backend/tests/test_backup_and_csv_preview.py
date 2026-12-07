@@ -63,6 +63,86 @@ def test_backup_snapshot_response_does_not_leak_mongo_object_id(monkeypatch):
     assert "cassa" in server.BACKUP_COLLECTIONS
 
 
+def test_backup_uses_one_snapshot_session_for_every_collection(monkeypatch):
+    fake_db = _BackupDb()
+    session = SimpleNamespace(end_session=None)
+    ended = []
+
+    async def end_session():
+        ended.append(True)
+
+    session.end_session = end_session
+
+    class Admin:
+        async def command(self, name):
+            assert name == "hello"
+            return {"setName": "rs0", "maxWireVersion": 21}
+
+    class Client:
+        admin = Admin()
+
+        async def start_session(self, *, snapshot):
+            assert snapshot is True
+            return session
+
+    fake_db.client = Client()
+    seen = []
+    for source in fake_db.sources.values():
+        original_find = source.find
+
+        def find(*args, _original=original_find, **kwargs):
+            seen.append(kwargs.get("session"))
+            return _original(*args, **kwargs)
+
+        source.find = find
+    monkeypatch.setattr(server, "db", fake_db)
+    monkeypatch.setenv("ENVIRONMENT", "production")
+
+    result = asyncio.run(server.create_backup_snapshot("Snapshot coerente"))
+
+    assert result["read_consistency"] == "snapshot"
+    assert len(seen) == len(server.BACKUP_COLLECTIONS)
+    assert all(value is session for value in seen)
+    assert ended == [True]
+
+
+def test_deployed_backup_refuses_database_without_snapshot_reads(monkeypatch):
+    fake_db = _BackupDb()
+    monkeypatch.setattr(server, "db", fake_db)
+    monkeypatch.setenv("ENVIRONMENT", "production")
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(server.create_backup_snapshot("Snapshot non disponibile"))
+
+    assert exc.value.status_code == 503
+    assert fake_db.backup_snapshots.saved is None
+
+
+def test_local_real_standalone_backup_fails_closed(monkeypatch):
+    fake_db = _BackupDb()
+
+    class Admin:
+        async def command(self, name):
+            assert name == "hello"
+            return {"maxWireVersion": 21}
+
+    class Client:
+        admin = Admin()
+
+        async def start_session(self, *, snapshot):
+            raise AssertionError("Standalone must not use snapshot sessions")
+
+    fake_db.client = Client()
+    monkeypatch.setattr(server, "db", fake_db)
+    monkeypatch.setenv("ENVIRONMENT", "development")
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(server.create_backup_snapshot("Backup locale"))
+
+    assert exc.value.status_code == 503
+    assert fake_db.backup_snapshots.saved is None
+
+
 def test_backup_snapshot_can_be_limited_to_changed_collections(monkeypatch):
     fake_db = _BackupDb()
     monkeypatch.setattr(server, "db", fake_db)
@@ -410,6 +490,42 @@ def test_restore_collections_compensates_standalone_failure(monkeypatch):
 
     assert products == [{"id": "old-product", "codice": "OLD"}]
     assert parameters == [{"nome": "OLD_PARAM", "valore": 1}]
+
+
+def test_restore_cannot_leave_active_ledger_with_older_stock_snapshot(monkeypatch):
+    database = AsyncMongoMockClient()["restore_ledger_guard"]
+    monkeypatch.setattr(server, "db", database)
+
+    async def scenario():
+        await database.prodotti.insert_one({"id": "p1", "codice": "P1", "giacenza_negozio": 3})
+        await database.inventory_movements.insert_one({"id": "m1", "location": "NEGOZIO", "location_id": "P1"})
+        with pytest.raises(HTTPException) as caught:
+            await server._restore_collections({"prodotti": [{"id": "p1", "codice": "P1", "giacenza_negozio": 5}]})
+        product = await database.prodotti.find_one({"id": "p1"}, {"_id": 0})
+        return caught.value, product
+
+    error, product = asyncio.run(scenario())
+    assert error.status_code == 409
+    assert product["giacenza_negozio"] == 3
+
+
+def test_full_backup_restores_stock_and_movement_identity_together(monkeypatch):
+    database = AsyncMongoMockClient()["restore_ledger_roundtrip"]
+    monkeypatch.setattr(server, "db", database)
+
+    async def scenario():
+        await database.prodotti.insert_one({"id": "p1", "codice": "P1", "giacenza_negozio": 3})
+        await database.inventory_movements.insert_one({"_id": "m1", "id": "m1", "location": "NEGOZIO", "location_id": "P1", "balance_after": 3})
+        snapshot = await server.create_backup_snapshot("Ledger completo")
+        await database.prodotti.update_one({"id": "p1"}, {"$set": {"giacenza_negozio": 1}})
+        await database.inventory_movements.insert_one({"_id": "m2", "id": "m2", "location": "NEGOZIO", "location_id": "P1", "balance_after": 1})
+        await server.backup_restore(snapshot["id"])
+        return (await database.prodotti.find_one({"id": "p1"}, {"_id": 0}),
+                await database.inventory_movements.find({}, {"_id": 0}).to_list(None))
+
+    product, movements = asyncio.run(scenario())
+    assert product["giacenza_negozio"] == 3
+    assert [movement["id"] for movement in movements] == ["m1"]
 
 
 def test_csv_preview_preserves_payment_types_and_normalizes_dates():

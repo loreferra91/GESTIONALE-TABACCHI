@@ -141,9 +141,63 @@ def croston_sba(history: list[int], alpha: float = .2) -> float:
     return max(0.0, (1 - alpha / 2) * size / max(1.0, interval))
 
 
+def _solve_linear(matrix: list[list[float]], vector: list[float]) -> list[float]:
+    """Solve the small ridge normal equations with partial pivoting."""
+    n = len(vector)
+    augmented = [row[:] + [vector[index]] for index, row in enumerate(matrix)]
+    for column in range(n):
+        pivot = max(range(column, n), key=lambda index: abs(augmented[index][column]))
+        augmented[column], augmented[pivot] = augmented[pivot], augmented[column]
+        if abs(augmented[column][column]) < 1e-10:
+            return [0.0] * n
+        divisor = augmented[column][column]
+        for index in range(column, n + 1):
+            augmented[column][index] /= divisor
+        for row in range(n):
+            if row == column:
+                continue
+            factor = augmented[row][column]
+            for index in range(column, n + 1):
+                augmented[row][index] -= factor * augmented[column][index]
+    return [augmented[index][n] for index in range(n)]
+
+
+def _ridge_features(history: list[int]) -> list[float]:
+    recent = history[-7:]
+    previous = history[-14:-7]
+    return [1.0, sum(recent) / 7, sum(history[-30:]) / 30,
+            (sum(recent) - sum(previous)) / 7,
+            sum(value == 0 for value in recent) / 7]
+
+
+def ridge_regression(history: list[int]) -> float:
+    """Train a regularized one-day demand regressor on preceding days only.
+
+    Each row predicts day t from t-30..t-1. The final prediction uses only
+    observed history; no saved model or future sales are read.
+    """
+    if len(history) < 45:
+        return baseline(history)
+    size = 5
+    gram = [[0.0] * size for _ in range(size)]
+    target = [0.0] * size
+    for day in range(30, len(history)):
+        features = _ridge_features(history[:day])
+        observed = max(0, history[day])
+        for i in range(size):
+            target[i] += features[i] * observed
+            for j in range(size):
+                gram[i][j] += features[i] * features[j]
+    for index in range(1, size):
+        gram[index][index] += 8.0
+    weights = _solve_linear(gram, target)
+    return max(0.0, sum(weight * feature for weight, feature in zip(weights, _ridge_features(history))))
+
+
 MODELS = {
     "BASELINE 10/30": baseline,
     "MEDIA MOBILE 14": moving_average,
     "SMOOTHING ESPONENZIALE": exponential_smoothing,
     "CROSTON SBA": croston_sba,
+    "RIDGE REGOLARIZZATA": ridge_regression,
 }

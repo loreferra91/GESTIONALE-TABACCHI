@@ -14,8 +14,10 @@ from pymongo.errors import DuplicateKeyError
 
 if __package__:
     from .money import NonNegativeMoney
+    from .inventory_ledger import append_movement, remove_movement, movement_id
 else:
     from money import NonNegativeMoney
+    from inventory_ledger import append_movement, remove_movement, movement_id
 
 
 class VenditaGiornaliera(BaseModel):
@@ -126,7 +128,7 @@ def create_sales_router(
             {"$group": {"_id": None, "importo": {"$sum": "$importo"},
                         "pezzi": {"$sum": "$quantita"}, "righe": {"$sum": 1}}},
         ]).to_list(1)
-        return {k: result[0][k] for k in ("importo", "pezzi", "righe")} if result else {"importo": 0, "pezzi": 0, "righe": 0}
+        return {"importo": normalize_money(result[0]["importo"]), "pezzi": result[0]["pezzi"], "righe": result[0]["righe"]} if result else {"importo": 0, "pezzi": 0, "righe": 0}
 
     @router.post("/vendite")
     async def add_vendita(
@@ -236,6 +238,8 @@ def create_sales_router(
 
             column_changed = False
             product_changed = False
+            movement = None
+            sale_inserted = False
             try:
                 if channel == "VENDING":
                     column = await db.vending.find_one(
@@ -243,8 +247,11 @@ def create_sales_router(
                     )
                     if not column:
                         raise HTTPException(422, "La colonna Vending non contiene il prodotto indicato")
+                    before = int(column.get("giacenza") or 0)
+                    if before < vendita.quantita:
+                        raise HTTPException(409, f"Giacenza insufficiente nella colonna {column_code}")
                     result = await db.vending.update_one(
-                        {"id": column["id"], "codice": codice, "giacenza": {"$gte": vendita.quantita}},
+                        {"id": column["id"], "codice": codice, "giacenza": before},
                         {"$inc": {"giacenza": -vendita.quantita}},
                         **kwargs,
                     )
@@ -257,8 +264,12 @@ def create_sales_router(
                         **kwargs,
                     )
                 else:
+                    current_product = await db.prodotti.find_one({"codice": codice}, {"_id": 0, "giacenza_negozio": 1}, **kwargs)
+                    before = int((current_product or {}).get("giacenza_negozio") or 0)
+                    if before < vendita.quantita:
+                        raise HTTPException(409, f"Giacenza insufficiente per il prodotto {codice}")
                     result = await db.prodotti.update_one(
-                        {"codice": codice, "giacenza_negozio": {"$gte": vendita.quantita}},
+                        {"codice": codice, "giacenza_negozio": before},
                         {
                             "$inc": {
                                 "giacenza_negozio": -vendita.quantita,
@@ -271,9 +282,22 @@ def create_sales_router(
                     raise HTTPException(409, f"Giacenza insufficiente per il prodotto {codice}")
                 product_changed = True
                 await db.vendite.insert_one(sale_doc.copy(), **kwargs)
+                sale_inserted = True
+                if channel == "VENDING":
+                    await sync_product_vending_stock(codice, session)
+                movement = await append_movement(
+                    db, source="VENDITA_MANUALE", source_id=sale_doc["id"],
+                    location=channel,
+                    location_id=column["id"] if channel == "VENDING" else codice,
+                    code=codice, column=column_code, delta=-vendita.quantita,
+                    before=before, occurred_at=vendita.data, session=session,
+                )
                 return sale_doc
             except Exception:
                 if session is None:
+                    await remove_movement(db, movement)
+                    if sale_inserted:
+                        await db.vendite.delete_one({"id": sale_doc["id"]})
                     if product_changed:
                         increments = (
                             {"venduti_vending": -vendita.quantita}
@@ -289,6 +313,7 @@ def create_sales_router(
                             {"colonna": column_code, "codice": codice},
                             {"$inc": {"giacenza": vendita.quantita}},
                         )
+                        await sync_product_vending_stock(codice)
                 raise
 
         try:
@@ -349,21 +374,30 @@ def create_sales_router(
             stock_changed = False
             audit_written = False
             sale_deleted = False
+            movement = None
             audit_id = str(uuid.uuid4())
             try:
                 if is_vending:
+                    column = await db.vending.find_one({"colonna": column_code, "codice": sale.get("codice")}, {"_id": 0}, **kwargs)
+                    if not column:
+                        raise RuntimeError("La colonna Vending della vendita non esiste più")
+                    before = int(column.get("giacenza") or 0)
                     column_update = await db.vending.update_one(
-                        {"colonna": column_code, "codice": sale.get("codice")},
+                        {"id": column["id"], "giacenza": before},
                         {"$inc": {"giacenza": quantity}},
                         **kwargs,
                     )
                     if column_update.modified_count != 1:
                         raise RuntimeError("La colonna Vending della vendita non esiste più")
                     column_changed = True
+                else:
+                    product = await db.prodotti.find_one({"codice": sale.get("codice")}, {"_id": 0, "giacenza_negozio": 1}, **kwargs)
+                    before = int((product or {}).get("giacenza_negozio") or 0)
                 stock_update = await db.prodotti.update_one(
                     {
                         "codice": sale.get("codice"),
                         vend_field: {"$gte": quantity},
+                        **({} if is_vending else {"giacenza_negozio": before}),
                     },
                     {"$inc": increments},
                     **kwargs,
@@ -397,8 +431,20 @@ def create_sales_router(
                 sale_deleted = True
                 if is_vending:
                     await sync_product_vending_stock(str(sale.get("codice") or ""), session)
+                movement = await append_movement(
+                    db, source="ANNULLAMENTO_MANUALE", source_id=sale_id,
+                    location="VENDING" if is_vending else "NEGOZIO",
+                    location_id=column["id"] if is_vending else str(sale.get("codice")),
+                    code=str(sale.get("codice")), column=column_code,
+                    delta=quantity, before=before,
+                    reverses=movement_id("VENDITA_MANUALE", sale_id,
+                                         "VENDING" if is_vending else "NEGOZIO",
+                                         column["id"] if is_vending else str(sale.get("codice"))),
+                    session=session,
+                )
             except Exception:
                 if session is None:
+                    await remove_movement(db, movement)
                     if sale_deleted and not await db.vendite.find_one({"id": sale_id}):
                         await db.vendite.insert_one(dict(sale))
                     if audit_written:
@@ -528,6 +574,7 @@ def create_sales_router(
             kwargs = session_kwargs(session)
             changed: List[Dict[str, Any]] = []
             inserted_ids: List[str] = []
+            movements: List[Dict[str, Any]] = []
             claimed = False
             try:
                 await db.vendite_bulk_imports.insert_one({
@@ -539,8 +586,12 @@ def create_sales_router(
                 claimed = True
                 for sale in prepared:
                     quantity = int(sale["quantita"])
+                    current = await db.prodotti.find_one({"codice": sale["codice"]}, {"_id": 0, "giacenza_negozio": 1}, **kwargs)
+                    before = int((current or {}).get("giacenza_negozio") or 0)
+                    if before < quantity:
+                        raise RuntimeError(f"Giacenza cambiata per {sale['codice']}")
                     update = await db.prodotti.update_one(
-                        {"codice": sale["codice"], "giacenza_negozio": {"$gte": quantity}},
+                        {"codice": sale["codice"], "giacenza_negozio": before},
                         {"$inc": {"giacenza_negozio": -quantity, "venduti_negozio": quantity}},
                         **kwargs,
                     )
@@ -549,12 +600,20 @@ def create_sales_router(
                     changed.append(sale)
                     await db.vendite.insert_one(sale.copy(), **kwargs)
                     inserted_ids.append(sale["id"])
+                    movements.append(await append_movement(
+                        db, source="VENDITA_BULK", source_id=sale["id"],
+                        location="NEGOZIO", location_id=sale["codice"],
+                        code=sale["codice"], delta=-quantity, before=before,
+                        occurred_at=sale["data"], session=session,
+                    ))
                 await db.vendite_bulk_imports.update_one(
                     {"_id": reservation_id}, {"$set": {"status": "active", "response": response}}, **kwargs
                 )
                 return response
             except Exception:
                 if session is None and claimed:
+                    for movement in reversed(movements):
+                        await remove_movement(db, movement)
                     if inserted_ids:
                         await db.vendite.delete_many(
                             {"id": {"$in": inserted_ids}, "batch_id": batch_id}
@@ -645,14 +704,12 @@ def create_sales_router(
                 raise HTTPException(422, f"Riga {index + 1}: {exc}") from exc
 
         total_float = normalize_money(total)
+        # The request identity must not change when the product's current
+        # price changes between a successful write and a client retry.
         fingerprint = _request_fingerprint({
             "data": body.data,
             "pagamento": pagamento,
-            "righe": [{
-                "codice": row["codice"],
-                "quantita": row["quantita"],
-                "importo": row["importo"],
-            } for row in prepared],
+            "righe": body.righe,
         })
 
         def replay(existing):
@@ -701,11 +758,16 @@ def create_sales_router(
                 if existing:
                     return replay(existing)
             changed = []
+            movements = []
             try:
                 for sale in prepared:
                     quantity = int(sale["quantita"])
+                    current = await db.prodotti.find_one({"codice": sale["codice"]}, {"_id": 0, "giacenza_negozio": 1}, **kwargs)
+                    before = int((current or {}).get("giacenza_negozio") or 0)
+                    if before < quantity:
+                        raise RuntimeError(f"Giacenza insufficiente per il prodotto {sale['codice']}")
                     result = await db.prodotti.update_one(
-                        {"codice": sale["codice"], "giacenza_negozio": {"$gte": quantity}},
+                        {"codice": sale["codice"], "giacenza_negozio": before},
                         {"$inc": {"giacenza_negozio": -quantity, "venduti_negozio": quantity}},
                         **kwargs,
                     )
@@ -715,11 +777,19 @@ def create_sales_router(
                         )
                     changed.append(sale)
                     await db.vendite.insert_one(sale.copy(), **kwargs)
+                    movements.append(await append_movement(
+                        db, source="VENDITA_POS", source_id=sale["id"],
+                        location="NEGOZIO", location_id=sale["codice"],
+                        code=sale["codice"], delta=-quantity, before=before,
+                        occurred_at=sale["data"], session=session,
+                    ))
                 await db.cassa.insert_one(cash_entry.copy(), **kwargs)
                 await db.cassa_rapida_batches.insert_one(batch.copy(), **kwargs)
                 return batch
             except Exception:
                 if session is None:
+                    for movement in reversed(movements):
+                        await remove_movement(db, movement)
                     await db.cassa.delete_one({"id": cash_entry["id"]})
                     await db.vendite.delete_many({"batch_id": batch_id, "sorgente": "POS"})
                     for sale in changed:
@@ -770,6 +840,7 @@ def create_sales_router(
             event_id = str(uuid.uuid4())
             sales = []
             cash_entry = None
+            movements = []
             try:
                 sales = await db.vendite.find(
                     {"batch_id": batch_id, "sorgente": "POS"}, {"_id": 0}, **kwargs
@@ -823,9 +894,18 @@ def create_sales_router(
                         409, "Cassa Rapida incoerente: pezzi, importi o pagamento non coincidono"
                     )
 
-                for code, quantity in quantities.items():
+                for sale in sales:
+                    code = product_code_text(sale.get("codice"))
+                    quantity = int(Decimal(str(sale.get("quantita")).replace(",", ".")))
+                    product = await db.prodotti.find_one(
+                        {"codice": code}, {"_id": 0, "giacenza_negozio": 1}, **kwargs,
+                    )
+                    if not product:
+                        raise HTTPException(409, f"Prodotto non trovato: {code}")
+                    before = int(product.get("giacenza_negozio") or 0)
                     update = await db.prodotti.update_one(
-                        {"codice": code, "venduti_negozio": {"$gte": quantity}},
+                        {"codice": code, "giacenza_negozio": before,
+                         "venduti_negozio": {"$gte": quantity}},
                         {"$inc": {
                             "giacenza_negozio": quantity,
                             "venduti_negozio": -quantity,
@@ -837,6 +917,13 @@ def create_sales_router(
                             409, f"Contatore venduti insufficiente per {code}: annullamento bloccato"
                         )
                     restored.append((code, quantity))
+                    movements.append(await append_movement(
+                        db, source="ANNULLAMENTO_POS", source_id=str(sale.get("id")),
+                        location="NEGOZIO", location_id=code, code=code,
+                        delta=quantity, before=before,
+                        reverses=movement_id("VENDITA_POS", str(sale.get("id")), "NEGOZIO", code),
+                        session=session,
+                    ))
 
                 deleted = await db.vendite.delete_many(
                     {"batch_id": batch_id, "sorgente": "POS"}, **kwargs
@@ -892,6 +979,8 @@ def create_sales_router(
                 # Production and staging require a real transaction. This is
                 # best-effort compensation for the isolated mock/local path.
                 if session is None:
+                    for movement in reversed(movements):
+                        await remove_movement(db, movement)
                     if audit_written:
                         await db.audit_events.delete_one({"id": event_id})
                     if cash_deleted and cash_entry and not await db.cassa.find_one(
@@ -948,6 +1037,8 @@ def create_sales_router(
                 raise HTTPException(404, "Caricamento non trovato o già annullato")
 
             completed = []
+            archived = []
+            movements = []
             current_stock_change = None
             audit_ids = []
             try:
@@ -956,10 +1047,21 @@ def create_sales_router(
                 ).to_list(None)
                 expected = claimed.get("inseriti")
                 if expected is not None and len(sales) != int(expected):
-                    raise RuntimeError(
+                    raise HTTPException(409,
                         f"Batch incoerente: trovate {len(sales)} vendite, attese {expected}"
                     )
+                if not sales:
+                    raise HTTPException(409, "Batch senza vendite: annullamento bloccato")
                 for sale in sales:
+                    archive_id = f"bulk-undo:{batch_id}:{sale['id']}"
+                    await db.vendite_storni.insert_one({
+                        "_id": archive_id, "id": archive_id, "batch_id": batch_id,
+                        "tipo": "ANNULLAMENTO_BULK", "vendita_originale": sale.copy(),
+                        "operatore": request_operator(request),
+                        "created_at": datetime.now(timezone.utc).isoformat(),
+                        "motivo": "Annullamento esplicito del caricamento",
+                    }, **kwargs)
+                    archived.append(archive_id)
                     field = (
                         "giacenza_vending"
                         if sale.get("canale") == "VENDING"
@@ -973,9 +1075,16 @@ def create_sales_router(
                     quantity = int(sale.get("quantita") or 0)
                     if quantity <= 0:
                         raise RuntimeError("Quantità storica non valida: annullamento bloccato")
+                    product = await db.prodotti.find_one(
+                        {"codice": sale.get("codice")}, {"_id": 0, field: 1}, **kwargs,
+                    )
+                    if not product:
+                        raise RuntimeError(f"Prodotto non trovato: {sale.get('codice')}")
+                    before = int(product.get(field) or 0)
                     stock_update = await db.prodotti.update_one(
                         {
                             "codice": sale.get("codice"),
+                            field: before,
                             vend_field: {"$gte": quantity},
                         },
                         {"$inc": {field: quantity, vend_field: -quantity}},
@@ -1003,6 +1112,15 @@ def create_sales_router(
                         **kwargs,
                     )
                     audit_ids.append(event_id)
+                    code = str(sale.get("codice") or "")
+                    location = "VENDING" if sale.get("canale") == "VENDING" else "NEGOZIO"
+                    movements.append(await append_movement(
+                        db, source="ANNULLAMENTO_BULK", source_id=str(sale.get("id")),
+                        location=location, location_id=code, code=code,
+                        delta=quantity, before=before,
+                        reverses=movement_id("VENDITA_BULK", str(sale.get("id")), location, code),
+                        operator=request_operator(request), session=session,
+                    ))
                     deletion = await db.vendite.delete_one(
                         {"id": sale.get("id"), "batch_id": batch_id, "sorgente": "BULK"},
                         **kwargs,
@@ -1031,6 +1149,10 @@ def create_sales_router(
                 # Production uses MongoDB transactions. Local/mock databases
                 # have best-effort compensation for their non-transactional path.
                 if session is None:
+                    for movement in reversed(movements):
+                        await remove_movement(db, movement)
+                    await db.vendite_storni.delete_many({"_id": {"$in": archived}})
+                    await db.vendite_bulk_imports.update_one({"id": batch_id, "status": "annulling"}, {"$set": {"status": "active"}})
                     if current_stock_change:
                         sale, field, vend_field, quantity = current_stock_change
                         await db.prodotti.update_one(

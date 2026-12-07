@@ -71,3 +71,25 @@ export function parseBulkSales(text, defaultData, uidFactory = (idx) => `bulk-${
     excludedRows,
   };
 }
+
+export function bulkPreview(rows, products) {
+  const quantities = new Map();
+  const counts = new Map();
+  rows.forEach(row => {
+    const code = row.codice.trim();
+    quantities.set(code, (quantities.get(code) || 0) + (Number.isSafeInteger(row.quantita) ? row.quantita : 0));
+    counts.set(code, (counts.get(code) || 0) + 1);
+  });
+  return rows.map(row => {
+    const code = row.codice.trim();
+    const product = products.get(code);
+    const current = product?.giacenza_negozio;
+    const after = Number.isSafeInteger(current) ? current - quantities.get(code) : null;
+    const validDate = /^\d{4}-\d{2}-\d{2}$/.test(row.data) && !Number.isNaN(Date.parse(row.data)) && new Date(row.data).toISOString().slice(0, 10) === row.data;
+    const status = !code ? 'vuoto' : !product ? 'sconosciuto' :
+      !Number.isSafeInteger(row.quantita) || row.quantita <= 0 ? 'quantità invalida' :
+      !validDate ? 'data invalida' : after !== null && after < 0 ? 'stock insufficiente' :
+      !Number.isFinite(row.importo) || row.importo < 0 ? 'importo invalido' : 'ok';
+    return { ...row, _known: !!product, _stato: status, _stock: current, _after: after, _duplicates: counts.get(code) };
+  });
+}
