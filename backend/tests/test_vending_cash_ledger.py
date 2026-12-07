@@ -4,8 +4,10 @@ import os
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from zoneinfo import ZoneInfo
 
 import pytest
+from fastapi import HTTPException
 from mongomock_motor import AsyncMongoMockClient
 from openpyxl import Workbook
 from pymongo.errors import DuplicateKeyError
@@ -579,7 +581,46 @@ def test_minute_compatibility_keeps_newest_additional_sale(monkeypatch):
     assert preview["vendite"][0]["data"] == "2026-10-07T23:58:50"
 
 
-def test_sales_before_stock_snapshot_are_recorded_without_decrement(monkeypatch):
+def test_csv_sale_after_direct_vending_stock_correction_decrements_both_stocks(monkeypatch):
+    database = fresh_db(monkeypatch)
+
+    async def scenario():
+        await database.prodotti.insert_one({
+            "id": "product-1", "codice": "AMMS1001", "descrizione": "PRODOTTO",
+            "giacenza_negozio": 3, "giacenza_vending": 2, "venduti_vending": 0,
+        })
+        await database.vending.insert_one({
+            "id": "column-1", "colonna": "B02", "codice": "AMMS1001",
+            "giacenza": 2, "capacita_max": 10,
+            "giacenza_aggiornata_il": "2026-10-04T07:00:00+00:00",
+        })
+        await server.update_vending_giacenza("column-1", {"giacenza": 5})
+        corrected = await database.vending.find_one({"id": "column-1"})
+        sale_at = (datetime.fromisoformat(corrected["giacenza_aggiornata_il"])
+                   .astimezone(ZoneInfo("Europe/Rome")) + timedelta(minutes=2))
+        raw = (
+            "Data;Nome prodotto;Prezzo;Colonna;Codice AAMS;Categoria;Pagamento\n"
+            f"{sale_at:%d/%m/%Y %H:%M:%S};PRODOTTO;5,8;1-B02;1001;Sigarette;Contanti\n"
+        )
+        preview = await server.preview_csv_vending(UploadFile(
+            filename="after-correction.csv", file=io.BytesIO(raw.encode())))
+        imported = await server.import_csv_vending(UploadFile(
+            filename="after-correction.csv", file=io.BytesIO(raw.encode())))
+        return (preview, imported,
+                await database.vending.find_one({"id": "column-1"}),
+                await database.prodotti.find_one({"id": "product-1"}))
+
+    preview, imported, column, product = asyncio.run(scenario())
+    assert preview["importabile"] is True
+    assert preview["righe_da_scalare"] == 1
+    assert imported["inseriti"] == imported["righe_da_scalare"] == 1
+    assert column["giacenza"] == 4
+    assert product["giacenza_vending"] == 4
+    assert product["venduti_vending"] == 1
+    assert product["giacenza_negozio"] == 3
+
+
+def test_sales_before_physical_stock_snapshot_are_blocked_without_writes(monkeypatch):
     database = fresh_db(monkeypatch)
     raw = (
         "Data;Nome prodotto;Prezzo;Colonna;Codice AAMS;Categoria;Pagamento\n"
@@ -596,22 +637,25 @@ def test_sales_before_stock_snapshot_are_recorded_without_decrement(monkeypatch)
             "id": "column-1", "colonna": "B02", "codice": "AMMS1001", "giacenza": 5,
             # 08:00 UTC = 10:00 Europe/Rome in ottobre.
             "giacenza_aggiornata_il": "2026-10-04T08:00:00+00:00",
+            "giacenza_sorgente": "CORREZIONE_MANUALE",
         })
-        result = await server.import_csv_vending(UploadFile(filename="mixed.csv", file=io.BytesIO(raw.encode())))
+        preview = await server.preview_csv_vending(UploadFile(filename="mixed.csv", file=io.BytesIO(raw.encode())))
+        with pytest.raises(HTTPException) as caught:
+            await server.import_csv_vending(UploadFile(filename="mixed.csv", file=io.BytesIO(raw.encode())))
         column = await database.vending.find_one({"id": "column-1"}, {"_id": 0})
         sales = await database.vendite.find({"sorgente": "CSV_VENDING"}).sort("data", 1).to_list(10)
-        return result, column, sales
+        return preview, caught.value, column, sales
 
-    result, column, sales = asyncio.run(scenario())
+    preview, error, column, sales = asyncio.run(scenario())
 
-    assert result["inseriti"] == 2
-    assert result["righe_gia_comprese_nella_giacenza"] == 1
-    assert result["righe_da_scalare"] == 1
-    assert column["giacenza"] == 4
-    assert [sale["stock_effect_applied"] for sale in sales] == [False, True]
+    assert preview["importabile"] is False
+    assert preview["colonne_vendite_precedenti_alla_giacenza"] == ["B02"]
+    assert error.status_code == 409
+    assert column["giacenza"] == 5
+    assert sales == []
 
 
-def test_restored_backup_time_is_used_when_legacy_columns_have_no_timestamp(monkeypatch):
+def test_restored_backup_time_does_not_prove_legacy_sale_was_subtracted(monkeypatch):
     database = fresh_db(monkeypatch)
     rows = [
         {"data": "2026-10-07T22:00:00", "colonna": "A01"},
@@ -630,8 +674,9 @@ def test_restored_backup_time_is_used_when_legacy_columns_have_no_timestamp(monk
 
     summary = asyncio.run(scenario())
 
-    assert summary["importabile"] is True
-    assert summary["righe_gia_comprese_nella_giacenza"] == 1
+    assert summary["importabile"] is False
+    assert summary["colonne_riferimento_giacenza_ambiguo"] == ["A01"]
+    assert summary["righe_gia_comprese_nella_giacenza"] == 0
     assert summary["righe_da_scalare"] == 1
     assert [row["scala_giacenza"] for row in rows] == [False, True]
 
