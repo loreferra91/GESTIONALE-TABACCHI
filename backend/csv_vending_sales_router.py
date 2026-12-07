@@ -164,6 +164,16 @@ def create_csv_vending_sales_router(
                     "riferimento giacenza mancante per "
                     + ", ".join(stock_summary["colonne_senza_riferimento_giacenza"])
                 )
+            if stock_summary["colonne_riferimento_giacenza_ambiguo"]:
+                details.append(
+                    "ricarica o ripristino non dimostra lo scarico delle vendite precedenti: "
+                    + ", ".join(stock_summary["colonne_riferimento_giacenza_ambiguo"])
+                )
+            if stock_summary["colonne_vendite_precedenti_alla_giacenza"]:
+                details.append(
+                    "vendite precedenti al conteggio fisico da riconciliare: "
+                    + ", ".join(stock_summary["colonne_vendite_precedenti_alla_giacenza"])
+                )
             if stock_summary["errori_giacenza"]:
                 details.append("vendite superiori alla giacenza disponibile")
             raise HTTPException(409, "Import CSV bloccato: " + "; ".join(details))
@@ -242,6 +252,8 @@ def create_csv_vending_sales_router(
                         if not column or not column.get("id"):
                             raise ValueError(f"colonna {colonna} non più disponibile")
                     if column:
+                        if not csv_row.get("scala_giacenza"):
+                            raise ValueError(f"vendita {colonna} priva di scarico giacenza")
                         if codice and column.get("codice") and str(column.get("codice")) != codice:
                             raise ValueError(
                                 f"colonna {colonna} associata a {column.get('codice')}, "

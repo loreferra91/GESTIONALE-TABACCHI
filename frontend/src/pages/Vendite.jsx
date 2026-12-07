@@ -352,7 +352,7 @@ export default function Vendite() {
       if (j.batch_id) setLastCsvImport({ id: j.batch_id, ...j, status: "active" });
       toast.success(j.inseriti
         ? `CSV vending: ${j.inseriti} vendite importate, ${j.righe_da_scalare || 0} applicate alla giacenza; registro contabile aggiornato`
-        : "Nessuna nuova vendita; il registro contabile non contiene duplicati"
+        : "Nessuna nuova vendita: 0 pezzi scalati. Le vendite già registrate non si applicano di nuovo"
       );
       clearCsv();
       await load();
@@ -656,7 +656,7 @@ export default function Vendite() {
                   </div>
                 )}
                 <div className="mt-1 text-xs text-slate-500">
-                  Già importate da CSV: {formatNum(csvPreview.righe_csv_gia_importate || 0)} · già comprese nella giacenza rilevata: {formatNum(csvPreview.righe_gia_comprese_nella_giacenza || 0)} · da scalare: {formatNum(csvPreview.righe_da_scalare || 0)}
+                  Già importate da CSV: {formatNum(csvPreview.righe_csv_gia_importate || 0)} · nuove vendite da scalare: {formatNum(csvPreview.righe_da_scalare || 0)}
                 </div>
               </div>
               <div className="flex gap-2">
@@ -702,7 +702,7 @@ export default function Vendite() {
                         <td className="whitespace-nowrap px-3 py-2 text-right font-mono">{formatEur(sale.prezzo)}</td>
                         <td className="whitespace-nowrap px-3 py-2">{sale.pagamento}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-xs">
-                          {sale.scala_giacenza ? "Scala 1 pezzo" : sale.giacenza_motivo === "GIA_COMPRESA_NELLA_GIACENZA" ? "Già compresa" : "Da verificare"}
+                          {sale.scala_giacenza ? "Scala 1 pezzo" : "Bloccata: verifica giacenza"}
                         </td>
                       </tr>
                     ))}
@@ -712,13 +712,15 @@ export default function Vendite() {
             )}
             {csvPreview.righe === 0 && (
               <div className="mt-4 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
-                Nessuna nuova vendita: tutte le righe sono già presenti nello storico Excel o in un precedente CSV.
+                Nessuna nuova vendita: tutte le righe sono già presenti nello storico Excel o in un precedente CSV. La giacenza non verrà scalata. Dopo una correzione manuale in Vending, le vendite già registrate non vengono applicate una seconda volta: verifica che il valore inserito sia la quantità fisica attuale.
               </div>
             )}
             {!csvPreview.importabile && (
               <div className="mt-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
                 Import bloccato per proteggere la giacenza.
                 {csvPreview.colonne_senza_riferimento_giacenza?.length > 0 && <> Manca la data della rilevazione per: {csvPreview.colonne_senza_riferimento_giacenza.join(", ")}.</>}
+                {csvPreview.colonne_riferimento_giacenza_ambiguo?.length > 0 && <> Ricarica o ripristino non dimostrano lo scarico delle vendite precedenti nelle colonne: {csvPreview.colonne_riferimento_giacenza_ambiguo.join(", ")}.</>}
+                {csvPreview.colonne_vendite_precedenti_alla_giacenza?.length > 0 && <> Vendite antecedenti al conteggio fisico da riconciliare nelle colonne: {csvPreview.colonne_vendite_precedenti_alla_giacenza.join(", ")}.</>}
                 {csvPreview.errori_giacenza?.length > 0 && <> Alcune vendite successive superano i pezzi disponibili.</>}
               </div>
             )}

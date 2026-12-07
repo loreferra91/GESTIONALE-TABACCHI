@@ -112,6 +112,8 @@ def create_csv_vending_accounting_router(
         restored_snapshot = await latest_restored_vending_snapshot_at()
         missing_baseline = set()
         missing_columns = set()
+        ambiguous_baseline = set()
+        older_than_stock = set()
         stock_rows = 0
         reflected_rows = 0
         required_by_column: Dict[str, int] = {}
@@ -132,8 +134,16 @@ def create_csv_vending_accounting_router(
                 row["giacenza_motivo"] = "RIFERIMENTO_GIACENZA_MANCANTE"
                 continue
             if sale_at and sale_at <= snapshot_at:
-                reflected_rows += 1
-                row["giacenza_motivo"] = "GIA_COMPRESA_NELLA_GIACENZA"
+                # The timestamp alone cannot prove that a sale has already
+                # reduced the physical count. Never import it without a debit.
+                if str(column.get("giacenza_sorgente") or "").upper() not in {
+                    "INSERIMENTO_MANUALE", "CORREZIONE_MANUALE", "RETTIFICA_INVENTARIO",
+                }:
+                    row["giacenza_motivo"] = "RIFERIMENTO_GIACENZA_NON_FISICO"
+                    ambiguous_baseline.add(column_code)
+                    continue
+                row["giacenza_motivo"] = "VENDITA_PRECEDENTE_AL_CONTEGGIO_FISICO"
+                older_than_stock.add(column_code)
                 continue
             row["scala_giacenza"] = True
             row["giacenza_motivo"] = "VENDITA_SUCCESSIVA_ALLA_GIACENZA"
@@ -157,8 +167,10 @@ def create_csv_vending_accounting_router(
             "righe_gia_comprese_nella_giacenza": reflected_rows,
             "colonne_non_trovate": sorted(missing_columns),
             "colonne_senza_riferimento_giacenza": sorted(missing_baseline),
+            "colonne_riferimento_giacenza_ambiguo": sorted(ambiguous_baseline),
+            "colonne_vendite_precedenti_alla_giacenza": sorted(older_than_stock),
             "errori_giacenza": stock_errors,
-            "importabile": not missing_columns and not missing_baseline and not stock_errors,
+            "importabile": not missing_columns and not missing_baseline and not ambiguous_baseline and not older_than_stock and not stock_errors,
         }
 
     async def prepare_csv_vending_import(
