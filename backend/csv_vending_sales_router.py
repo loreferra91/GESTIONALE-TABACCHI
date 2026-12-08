@@ -38,12 +38,35 @@ def create_csv_vending_sales_router(
 ) -> Dict[str, Any]:
     router = APIRouter()
 
+    def physical_count_override_shortages(parsed):
+        """Check total pending debits, including the warned physical-count rows."""
+        if not parsed["stock"]["colonne_vendite_precedenti_alla_giacenza"]:
+            return []
+        required = {}
+        balances = {}
+        for row in parsed["righe"]:
+            if row["giacenza_motivo"] not in {
+                "VENDITA_PRECEDENTE_AL_CONTEGGIO_FISICO",
+                "VENDITA_SUCCESSIVA_ALLA_GIACENZA",
+            }:
+                continue
+            column = row["colonna"]
+            required[column] = required.get(column, 0) + 1
+            balances[column] = row.get("giacenza_attuale")
+        return [
+            {"colonna": column, "giacenza": balances[column],
+             "vendite_da_scalare": quantity}
+            for column, quantity in sorted(required.items())
+            if type(balances[column]) is not int or balances[column] < quantity
+        ]
+
     def physical_count_override_token(parsed, content, pagamento):
         """Bind explicit consent to this file, pending events and observed stock."""
         stock = parsed["stock"]
         if (parsed["errori"] or not stock["colonne_vendite_precedenti_alla_giacenza"]
                 or stock["colonne_non_trovate"] or stock["colonne_senza_riferimento_giacenza"]
-                or stock["colonne_riferimento_giacenza_ambiguo"] or stock["errori_giacenza"]):
+                or stock["colonne_riferimento_giacenza_ambiguo"] or stock["errori_giacenza"]
+                or physical_count_override_shortages(parsed)):
             return None
         rows = parsed["righe"]
         if any(type(row.get("giacenza_attuale")) is not int or row["giacenza_attuale"] < 0
@@ -54,7 +77,7 @@ def create_csv_vending_sales_router(
              row["giacenza_versione"], row["giacenza_attuale"]]
             for row in rows
         ]
-        payload = [hashlib.sha256(content).hexdigest(), pagamento, evidence]
+        payload = ["DEBIT_ALL_PENDING_V1", hashlib.sha256(content).hexdigest(), pagamento, evidence]
         return hashlib.sha256(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
 
     @router.post("/vendite/preview-csv-vending")
@@ -95,6 +118,7 @@ def create_csv_vending_sales_router(
             **parsed["stock"],
             "importabile": parsed["stock"]["importabile"] and not parsed["errori"],
             "conferma_giacenza_token": physical_count_override_token(parsed, content, pagamento),
+            "errori_giacenza_conferma": physical_count_override_shortages(parsed),
             "contabilita_csv": accounting_summary,
             "vendite": parsed["righe"],
         }
@@ -204,11 +228,13 @@ def create_csv_vending_sales_router(
             for row in parsed["righe"]:
                 if row["giacenza_motivo"] == "VENDITA_PRECEDENTE_AL_CONTEGGIO_FISICO":
                     override_rows.append(row["csv_event_key"])
-                    row["giacenza_motivo"] = "CONFERMA_OPERATORE_SENZA_SCARICO"
+                    row["giacenza_motivo"] = "CONFERMA_OPERATORE_CON_SCARICO"
+                    row["scala_giacenza"] = True
             stock_summary = {
                 **stock_summary,
                 "importabile": True,
-                "righe_confermate_senza_scarico": len(override_rows),
+                "righe_da_scalare": stock_summary["righe_da_scalare"] + len(override_rows),
+                "righe_confermate_con_scarico": len(override_rows),
             }
         if not stock_summary["importabile"]:
             details = []
@@ -259,6 +285,7 @@ def create_csv_vending_sales_router(
         errors = list(parsed["errori"])
         payment_counts: Dict[str, int] = {}
         payment_amounts: Dict[str, float] = {}
+        expected_balances = {}
         for csv_row in parsed["righe"]:
             undo_meta: Dict[str, Any] = {}
             codice = ""
@@ -313,8 +340,8 @@ def create_csv_vending_sales_router(
                         if not column or not column.get("id"):
                             raise ValueError(f"colonna {colonna} non più disponibile")
                     if column:
-                        confirmed_without_debit = csv_row["csv_event_key"] in override_rows
-                        if not csv_row.get("scala_giacenza") and not confirmed_without_debit:
+                        confirmed_with_debit = csv_row["csv_event_key"] in override_rows
+                        if not csv_row.get("scala_giacenza"):
                             raise ValueError(f"vendita {colonna} priva di scarico giacenza")
                         if column.get("giacenza_aggiornata_il") != csv_row.get("giacenza_versione"):
                             raise ValueError(f"giacenza della colonna {colonna} cambiata dopo la verifica CSV")
@@ -326,18 +353,20 @@ def create_csv_vending_sales_router(
                         undo_meta["vending_column_id"] = column["id"]
                         undo_meta["vending_stock_decremented"] = False
                         undo_meta["vending_stock_skip_reason"] = csv_row.get("giacenza_motivo")
-                        if confirmed_without_debit:
-                            if type(column.get("giacenza")) is not int or column["giacenza"] < 0:
-                                raise ValueError(f"giacenza non valida nella colonna {colonna}")
+                        if confirmed_with_debit:
                             undo_meta["stock_override"] = {
                                 "confirmed_at": created_at,
-                                "mode": "NO_ADDITIONAL_DEBIT",
+                                "mode": "DEBIT_ALL_PENDING",
                                 "stock_reference_at": csv_row.get("giacenza_rilevata_il"),
                                 "observed_stock": csv_row.get("giacenza_attuale"),
                                 "confirmation_token": conferma_giacenza_token,
                             }
                         if csv_row.get("scala_giacenza"):
                             before = int(column.get("giacenza") or 0)
+                            if override_rows:
+                                expected = expected_balances.setdefault(colonna, csv_row["giacenza_attuale"])
+                                if type(column.get("giacenza")) is not int or before != expected:
+                                    raise ValueError(f"giacenza della colonna {colonna} cambiata dopo la conferma CSV")
                             if before < 1:
                                 raise ValueError(f"giacenza insufficiente nella colonna {colonna}")
                             result = await db.vending.update_one(
@@ -351,6 +380,8 @@ def create_csv_vending_sales_router(
                                     f"giacenza insufficiente nella colonna {colonna}"
                                 )
                             undo_meta["vending_stock_decremented"] = True
+                            if override_rows:
+                                expected_balances[colonna] = before - 1
                 product = product or await db.prodotti.find_one({"codice": codice})
                 if product:
                     await db.prodotti.update_one(
@@ -402,6 +433,7 @@ def create_csv_vending_sales_router(
                         location="VENDING", location_id=str(column["id"]),
                         code=codice, column=colonna, delta=-1, before=before,
                         occurred_at=data_iso,
+                        reason=csv_row.get("giacenza_motivo") if confirmed_with_debit else None,
                     )
                 inserted += 1
                 payment_counts[payment] = payment_counts.get(payment, 0) + 1
@@ -483,7 +515,7 @@ def create_csv_vending_sales_router(
                             "righe_csv_gia_importate"
                         ],
                         **stock_summary,
-                        **({"stock_override": {"mode": "NO_ADDITIONAL_DEBIT",
+                        **({"stock_override": {"mode": "DEBIT_ALL_PENDING",
                                                "confirmed_at": created_at,
                                                "event_keys": override_rows,
                                                "confirmation_token": conferma_giacenza_token}}

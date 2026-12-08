@@ -95,7 +95,7 @@ test("consente la conferma esplicita solo per il conflitto temporale", async () 
       righe: 2, importabile: false, contabilita_csv: { righe: 2 },
       colonne_vendite_precedenti_alla_giacenza: ["B11"],
       conferma_giacenza_token: "preview-token",
-    } }).mockResolvedValueOnce({ data: { inseriti: 2, righe_confermate_senza_scarico: 1 } });
+    } }).mockResolvedValueOnce({ data: { inseriti: 2, righe_confermate_con_scarico: 1 } });
     const tab = [...container.querySelectorAll("button")].find(button => button.textContent === "Importa CSV Vending");
     await act(async () => tab.click());
     const input = container.querySelector('[data-testid="csv-file"]');
@@ -109,7 +109,8 @@ test("consente la conferma esplicita solo per il conflitto temporale", async () 
     expect(api.post).toHaveBeenNthCalledWith(2, "/vendite/import-csv-vending", expect.any(FormData), {
       params: { pagamento: "CONTANTI", conferma_giacenza_token: "preview-token" },
     });
-    expect(container.textContent).toContain("1 vendite confermate senza ulteriore scarico");
+    expect(confirm.mock.calls[1][0]).toContain("SCALATE");
+    expect(container.textContent).toContain("Vendite confermate con scarico nonostante il warning: 1");
   } finally {
     confirm.mockRestore();
   }

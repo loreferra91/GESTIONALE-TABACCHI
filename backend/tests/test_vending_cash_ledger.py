@@ -764,7 +764,7 @@ def test_sales_before_physical_stock_snapshot_are_blocked_without_writes(monkeyp
 
 
 
-def test_physical_count_override_requires_current_preview_and_preserves_stock(monkeypatch):
+def test_physical_count_override_requires_current_preview_and_debits_all_sales(monkeypatch):
     database = fresh_db(monkeypatch)
     raw = (
         "Data;Nome prodotto;Prezzo;Colonna;Codice AAMS;Categoria;Pagamento\n"
@@ -793,19 +793,30 @@ def test_physical_count_override_requires_current_preview_and_preserves_stock(mo
             await server.import_csv_vending(upload(), conferma_giacenza_token=token)
         assert stale.value.status_code == 409
         assert await database.vendite.count_documents({}) == 0
+        await database.vending.update_one({"id": "column-1"}, {"$set": {"giacenza": 1}})
+        insufficient = await server.preview_csv_vending(upload())
+        assert insufficient["conferma_giacenza_token"] is None
+        assert insufficient["errori_giacenza_conferma"] == [{"colonna": "B02", "giacenza": 1, "vendite_da_scalare": 2}]
+        with pytest.raises(HTTPException) as blocked:
+            await server.import_csv_vending(upload(), conferma_giacenza_token=token)
+        assert blocked.value.status_code == 409
+        assert await database.vendite.count_documents({}) == 0
+        assert (await database.vending.find_one({"id": "column-1"}))["giacenza"] == 1
         await database.vending.update_one({"id": "column-1"}, {"$set": {"giacenza": 5}})
         result = await server.import_csv_vending(upload(), conferma_giacenza_token=token)
         assert result["inseriti"] == 2
-        assert result["righe_confermate_senza_scarico"] == 1
+        assert result["righe_confermate_con_scarico"] == 1
+        assert result["righe_da_scalare"] == 2
         assert result["contanti_aggiunti_giacenza"] == 5.8
         sales = await database.vendite.find({}).sort("data", 1).to_list(10)
-        assert [sale["stock_effect_applied"] for sale in sales] == [False, True]
-        assert sales[0]["undo_meta"]["stock_override"]["mode"] == "NO_ADDITIONAL_DEBIT"
-        assert (await database.vending.find_one({"id": "column-1"}))["giacenza"] == 4
-        assert await database.inventory_movements.count_documents({"source": "VENDITA_CSV"}) == 1
+        assert [sale["stock_effect_applied"] for sale in sales] == [True, True]
+        assert sales[0]["undo_meta"]["stock_override"]["mode"] == "DEBIT_ALL_PENDING"
+        assert sales[0]["stock_effect_reason"] == "CONFERMA_OPERATORE_CON_SCARICO"
+        assert (await database.vending.find_one({"id": "column-1"}))["giacenza"] == 3
+        assert await database.inventory_movements.count_documents({"source": "VENDITA_CSV"}) == 2
         retry = await server.import_csv_vending(upload(), conferma_giacenza_token=token)
         assert retry["inseriti"] == 0
-        assert (await database.vending.find_one({"id": "column-1"}))["giacenza"] == 4
+        assert (await database.vending.find_one({"id": "column-1"}))["giacenza"] == 3
         await server.annulla_csv_vending(result["batch_id"])
         assert (await database.vending.find_one({"id": "column-1"}))["giacenza"] == 5
         assert await database.vendite.count_documents({}) == 0
