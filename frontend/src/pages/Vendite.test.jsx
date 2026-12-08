@@ -87,6 +87,34 @@ test("mostra il motivo e la riga quando l'API rifiuta l'import CSV", async () =>
   );
 });
 
+
+test("consente la conferma esplicita solo per il conflitto temporale", async () => {
+  const confirm = jest.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  try {
+    api.post.mockResolvedValueOnce({ data: {
+      righe: 2, importabile: false, contabilita_csv: { righe: 2 },
+      colonne_vendite_precedenti_alla_giacenza: ["B11"],
+      conferma_giacenza_token: "preview-token",
+    } }).mockResolvedValueOnce({ data: { inseriti: 2, righe_confermate_senza_scarico: 1 } });
+    const tab = [...container.querySelectorAll("button")].find(button => button.textContent === "Importa CSV Vending");
+    await act(async () => tab.click());
+    const input = container.querySelector('[data-testid="csv-file"]');
+    Object.defineProperty(input, "files", { value: [new File(["csv"], "vendite.csv")] });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    expect(container.querySelector('[data-testid="csv-confirm"]').disabled).toBe(true);
+    const button = container.querySelector('[data-testid="csv-confirm-override"]');
+    await act(async () => button.click());
+    expect(api.post).toHaveBeenCalledTimes(1);
+    await act(async () => button.click());
+    expect(api.post).toHaveBeenNthCalledWith(2, "/vendite/import-csv-vending", expect.any(FormData), {
+      params: { pagamento: "CONTANTI", conferma_giacenza_token: "preview-token" },
+    });
+    expect(container.textContent).toContain("1 vendite confermate senza ulteriore scarico");
+  } finally {
+    confirm.mockRestore();
+  }
+});
+
 test('mantiene la chiave dopo un timeout e ne crea una nuova se cambia la vendita', async () => {
   await act(async () => container.querySelector('[data-testid="vend-tab-manuale"]').click());
   const edit = async (testId, value) => {
