@@ -763,6 +763,56 @@ def test_sales_before_physical_stock_snapshot_are_blocked_without_writes(monkeyp
     assert sales == []
 
 
+
+def test_physical_count_override_requires_current_preview_and_preserves_stock(monkeypatch):
+    database = fresh_db(monkeypatch)
+    raw = (
+        "Data;Nome prodotto;Prezzo;Colonna;Codice AAMS;Categoria;Pagamento\n"
+        "04/10/2026 09:00;PRODOTTO;5,8;1-B02;1001;Sigarette;Contanti\n"
+        "04/10/2026 11:00;PRODOTTO;5,8;1-B02;1001;Sigarette;Carte\n"
+    )
+
+    def upload():
+        return UploadFile(filename="override.csv", file=io.BytesIO(raw.encode()))
+
+    async def scenario():
+        await database.prodotti.insert_one({
+            "id": "product-1", "codice": "AMMS1001", "descrizione": "PRODOTTO",
+            "giacenza_vending": 5, "venduti_vending": 0,
+        })
+        await database.vending.insert_one({
+            "id": "column-1", "colonna": "B02", "codice": "AMMS1001", "giacenza": 5,
+            "giacenza_aggiornata_il": "2026-10-04T08:00:00+00:00",
+            "giacenza_sorgente": "CORREZIONE_MANUALE",
+        })
+        preview = await server.preview_csv_vending(upload())
+        token = preview["conferma_giacenza_token"]
+        assert token and not preview["importabile"]
+        await database.vending.update_one({"id": "column-1"}, {"$set": {"giacenza": 4}})
+        with pytest.raises(HTTPException) as stale:
+            await server.import_csv_vending(upload(), conferma_giacenza_token=token)
+        assert stale.value.status_code == 409
+        assert await database.vendite.count_documents({}) == 0
+        await database.vending.update_one({"id": "column-1"}, {"$set": {"giacenza": 5}})
+        result = await server.import_csv_vending(upload(), conferma_giacenza_token=token)
+        assert result["inseriti"] == 2
+        assert result["righe_confermate_senza_scarico"] == 1
+        assert result["contanti_aggiunti_giacenza"] == 5.8
+        sales = await database.vendite.find({}).sort("data", 1).to_list(10)
+        assert [sale["stock_effect_applied"] for sale in sales] == [False, True]
+        assert sales[0]["undo_meta"]["stock_override"]["mode"] == "NO_ADDITIONAL_DEBIT"
+        assert (await database.vending.find_one({"id": "column-1"}))["giacenza"] == 4
+        assert await database.inventory_movements.count_documents({"source": "VENDITA_CSV"}) == 1
+        retry = await server.import_csv_vending(upload(), conferma_giacenza_token=token)
+        assert retry["inseriti"] == 0
+        assert (await database.vending.find_one({"id": "column-1"}))["giacenza"] == 4
+        await server.annulla_csv_vending(result["batch_id"])
+        assert (await database.vending.find_one({"id": "column-1"}))["giacenza"] == 5
+        assert await database.vendite.count_documents({}) == 0
+
+    asyncio.run(scenario())
+
+
 def test_restored_backup_time_does_not_prove_legacy_sale_was_subtracted(monkeypatch):
     database = fresh_db(monkeypatch)
     rows = [
@@ -848,6 +898,7 @@ def test_csv_before_incremental_or_restored_snapshot_requires_physical_check(mon
     preview, error, column, sales = asyncio.run(scenario())
     assert preview["importabile"] is False
     assert preview["colonne_riferimento_giacenza_ambiguo"] == ["B02"]
+    assert preview["conferma_giacenza_token"] is None
     assert error.status_code == 409
     assert "giacenza fisica" in error.detail
     assert column["giacenza"] == 5

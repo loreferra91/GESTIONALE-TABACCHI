@@ -58,6 +58,7 @@ export default function Vendite() {
   const manualRequestSignature = useRef(null);
   const manualOutcomeUnknown = useRef(false);
   const csvRef = useRef(null);
+  const csvBusy = useRef(false);
   const [csvResult, setCsvResult] = useState(null);
   const [csvPag, setCsvPag] = useState("CONTANTI");
   const [csvFile, setCsvFile] = useState(null);
@@ -356,14 +357,18 @@ export default function Vendite() {
     if (csvRef.current) csvRef.current.value = "";
   };
 
-  const uploadCsv = async () => {
-    if (!csvFile || !csvPreview?.contabilita_csv?.righe || !csvPreview?.importabile || csvUndoing) return;
+  const uploadCsv = async (override = false) => {
+    if (!csvFile || !csvPreview?.contabilita_csv?.righe || csvUndoing || csvBusy.current) return;
+    const token = override ? csvPreview.conferma_giacenza_token : null;
+    if (!csvPreview.importabile && !token) return;
+    if (override && (!token || !window.confirm(`Confermi sotto la tua responsabilità? Le vendite antecedenti al conteggio fisico (${csvPreview.colonne_vendite_precedenti_alla_giacenza.join(", ")}) saranno registrate e contabilizzate SENZA ulteriore scarico. Se non sono già comprese nella giacenza, dovrai correggere la differenza.`))) return;
+    csvBusy.current = true;
     setCsvImporting(true);
     const fd = new FormData();
     fd.append("file", csvFile);
     try {
       const { data: j } = await api.post("/vendite/import-csv-vending", fd, {
-        params: { pagamento: csvPag },
+        params: { pagamento: csvPag, ...(token ? { conferma_giacenza_token: token } : {}) },
       });
       setCsvResult(j);
       if (j.batch_id) setLastCsvImport({ id: j.batch_id, ...j, status: "active" });
@@ -376,6 +381,7 @@ export default function Vendite() {
     } catch (err) {
       toast.error(apiErrorMessage(err, "Errore import CSV"));
     } finally {
+      csvBusy.current = false;
       setCsvImporting(false);
     }
   };
@@ -678,9 +684,12 @@ export default function Vendite() {
               </div>
               <div className="flex gap-2">
                 <button data-testid="csv-cancel" onClick={clearCsv} disabled={csvImporting || csvUndoing} className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm hover:bg-slate-100 disabled:opacity-40">Annulla</button>
-                <button data-testid="csv-confirm" onClick={uploadCsv} disabled={csvImporting || csvUndoing || !csvPreview.contabilita_csv?.righe || !csvPreview.importabile} className="rounded-md bg-slate-900 px-4 py-2 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-40">
+                <button data-testid="csv-confirm" onClick={() => uploadCsv()} disabled={csvImporting || csvUndoing || !csvPreview.contabilita_csv?.righe || !csvPreview.importabile} className="rounded-md bg-slate-900 px-4 py-2 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-40">
                   {csvImporting ? "Aggiornamento…" : csvPreview.righe ? "Conferma vendite e contabilità" : "Allinea solo contabilità"}
                 </button>
+                {!csvPreview.importabile && csvPreview.conferma_giacenza_token && (
+                  <button data-testid="csv-confirm-override" onClick={() => uploadCsv(true)} disabled={csvImporting || csvUndoing || !csvPreview.contabilita_csv?.righe} className="rounded-md bg-amber-700 px-4 py-2 text-sm font-bold text-white hover:bg-amber-800 disabled:opacity-40">Conferma comunque</button>
+                )}
               </div>
             </div>
             <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
@@ -719,7 +728,7 @@ export default function Vendite() {
                         <td className="whitespace-nowrap px-3 py-2 text-right font-mono">{formatEur(sale.prezzo)}</td>
                         <td className="whitespace-nowrap px-3 py-2">{sale.pagamento}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-xs">
-                          {sale.scala_giacenza ? "Scala 1 pezzo" : "Bloccata: verifica giacenza"}
+                          {sale.scala_giacenza ? "Scala 1 pezzo" : csvPreview.conferma_giacenza_token && sale.giacenza_motivo === "VENDITA_PRECEDENTE_AL_CONTEGGIO_FISICO" ? "Conferma: nessuno scarico" : "Bloccata: verifica giacenza"}
                         </td>
                       </tr>
                     ))}
@@ -733,8 +742,8 @@ export default function Vendite() {
               </div>
             )}
             {!csvPreview.importabile && (
-              <div className="mt-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
-                Import bloccato per proteggere la giacenza.
+              <div className={`mt-4 rounded-md border px-3 py-2 text-sm ${csvPreview.conferma_giacenza_token ? "border-amber-200 bg-amber-50 text-amber-900" : "border-red-200 bg-red-50 text-red-800"}`}>
+                {csvPreview.conferma_giacenza_token ? "Attenzione: puoi confermare comunque; le vendite antecedenti al conteggio saranno registrate senza ulteriore scarico. Verifica la giacenza fisica." : "Import bloccato per proteggere la giacenza."}
                 {csvPreview.colonne_senza_riferimento_giacenza?.length > 0 && <> Manca la data della rilevazione per: {csvPreview.colonne_senza_riferimento_giacenza.join(", ")}.</>}
                 {csvPreview.colonne_riferimento_giacenza_ambiguo?.length > 0 && <> Ricarica o ripristino non dimostrano lo scarico delle vendite precedenti nelle colonne: {csvPreview.colonne_riferimento_giacenza_ambiguo.join(", ")}.</>}
                 {csvPreview.colonne_vendite_precedenti_alla_giacenza?.length > 0 && <> Vendite antecedenti al conteggio fisico da riconciliare nelle colonne: {csvPreview.colonne_vendite_precedenti_alla_giacenza.join(", ")}.</>}
@@ -750,6 +759,7 @@ export default function Vendite() {
         {csvResult && (
           <div className="mt-3 text-sm bg-slate-50 border border-slate-200 rounded-md p-3">
             <span className="font-bold text-emerald-700">{csvResult.inseriti}</span> righe · saltate {csvResult.saltati} · delimitatore <code>{csvResult.delimitatore}</code>
+            {csvResult.righe_confermate_senza_scarico > 0 && <div className="mt-2 text-amber-800">{csvResult.righe_confermate_senza_scarico} vendite confermate senza ulteriore scarico.</div>}
             <div className="mt-2 flex flex-wrap gap-2">
               {Object.entries(csvResult.pagamenti || {}).map(([payment, count]) => (
                 <Badge key={payment} tone="info">

@@ -1,4 +1,5 @@
 import hashlib
+import json
 import re
 import uuid
 from datetime import datetime, timezone
@@ -37,6 +38,25 @@ def create_csv_vending_sales_router(
 ) -> Dict[str, Any]:
     router = APIRouter()
 
+    def physical_count_override_token(parsed, content, pagamento):
+        """Bind explicit consent to this file, pending events and observed stock."""
+        stock = parsed["stock"]
+        if (parsed["errori"] or not stock["colonne_vendite_precedenti_alla_giacenza"]
+                or stock["colonne_non_trovate"] or stock["colonne_senza_riferimento_giacenza"]
+                or stock["colonne_riferimento_giacenza_ambiguo"] or stock["errori_giacenza"]):
+            return None
+        rows = parsed["righe"]
+        if any(type(row.get("giacenza_attuale")) is not int or row["giacenza_attuale"] < 0
+               for row in rows):
+            return None
+        evidence = [
+            [row["csv_event_key"], row["giacenza_motivo"],
+             row["giacenza_versione"], row["giacenza_attuale"]]
+            for row in rows
+        ]
+        payload = [hashlib.sha256(content).hexdigest(), pagamento, evidence]
+        return hashlib.sha256(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
+
     @router.post("/vendite/preview-csv-vending")
     async def preview_csv_vending(
         file: UploadFile = File(...), pagamento: str = "CONTANTI"
@@ -74,6 +94,7 @@ def create_csv_vending_sales_router(
             "file_sha256": hashlib.sha256(content).hexdigest(),
             **parsed["stock"],
             "importabile": parsed["stock"]["importabile"] and not parsed["errori"],
+            "conferma_giacenza_token": physical_count_override_token(parsed, content, pagamento),
             "contabilita_csv": accounting_summary,
             "vendite": parsed["righe"],
         }
@@ -161,7 +182,8 @@ def create_csv_vending_sales_router(
 
     @router.post("/vendite/import-csv-vending")
     async def import_csv_vending(
-        file: UploadFile = File(...), pagamento: str = "CONTANTI"
+        file: UploadFile = File(...), pagamento: str = "CONTANTI",
+        conferma_giacenza_token: str | None = None,
     ):
         db = get_database()
         content = await read_capped(file)
@@ -174,6 +196,20 @@ def create_csv_vending_sales_router(
                 "correggile prima dell'importazione",
             )
         stock_summary = parsed["stock"]
+        override_rows = []
+        if conferma_giacenza_token is not None and not stock_summary["importabile"]:
+            expected = physical_count_override_token(parsed, content, pagamento)
+            if not expected or expected != conferma_giacenza_token:
+                raise HTTPException(409, "Conferma giacenza non valida o anteprima cambiata: ricaricare il CSV")
+            for row in parsed["righe"]:
+                if row["giacenza_motivo"] == "VENDITA_PRECEDENTE_AL_CONTEGGIO_FISICO":
+                    override_rows.append(row["csv_event_key"])
+                    row["giacenza_motivo"] = "CONFERMA_OPERATORE_SENZA_SCARICO"
+            stock_summary = {
+                **stock_summary,
+                "importabile": True,
+                "righe_confermate_senza_scarico": len(override_rows),
+            }
         if not stock_summary["importabile"]:
             details = []
             if stock_summary.get("colonne_non_trovate"):
@@ -277,7 +313,8 @@ def create_csv_vending_sales_router(
                         if not column or not column.get("id"):
                             raise ValueError(f"colonna {colonna} non più disponibile")
                     if column:
-                        if not csv_row.get("scala_giacenza"):
+                        confirmed_without_debit = csv_row["csv_event_key"] in override_rows
+                        if not csv_row.get("scala_giacenza") and not confirmed_without_debit:
                             raise ValueError(f"vendita {colonna} priva di scarico giacenza")
                         if column.get("giacenza_aggiornata_il") != csv_row.get("giacenza_versione"):
                             raise ValueError(f"giacenza della colonna {colonna} cambiata dopo la verifica CSV")
@@ -289,6 +326,16 @@ def create_csv_vending_sales_router(
                         undo_meta["vending_column_id"] = column["id"]
                         undo_meta["vending_stock_decremented"] = False
                         undo_meta["vending_stock_skip_reason"] = csv_row.get("giacenza_motivo")
+                        if confirmed_without_debit:
+                            if type(column.get("giacenza")) is not int or column["giacenza"] < 0:
+                                raise ValueError(f"giacenza non valida nella colonna {colonna}")
+                            undo_meta["stock_override"] = {
+                                "confirmed_at": created_at,
+                                "mode": "NO_ADDITIONAL_DEBIT",
+                                "stock_reference_at": csv_row.get("giacenza_rilevata_il"),
+                                "observed_stock": csv_row.get("giacenza_attuale"),
+                                "confirmation_token": conferma_giacenza_token,
+                            }
                         if csv_row.get("scala_giacenza"):
                             before = int(column.get("giacenza") or 0)
                             if before < 1:
@@ -349,12 +396,13 @@ def create_csv_vending_sales_router(
                 )
                 await db.vendite.insert_one(sale_doc)
                 row_sale_id = sale_doc["id"]
-                movement = await append_movement(
-                    db, source="VENDITA_CSV", source_id=sale_doc["id"],
-                    location="VENDING", location_id=str(column["id"]),
-                    code=codice, column=colonna, delta=-1, before=before,
-                    occurred_at=data_iso,
-                )
+                if undo_meta.get("vending_stock_decremented"):
+                    movement = await append_movement(
+                        db, source="VENDITA_CSV", source_id=sale_doc["id"],
+                        location="VENDING", location_id=str(column["id"]),
+                        code=codice, column=colonna, delta=-1, before=before,
+                        occurred_at=data_iso,
+                    )
                 inserted += 1
                 payment_counts[payment] = payment_counts.get(payment, 0) + 1
                 payment_amounts[payment] = sum_money(
@@ -435,6 +483,11 @@ def create_csv_vending_sales_router(
                             "righe_csv_gia_importate"
                         ],
                         **stock_summary,
+                        **({"stock_override": {"mode": "NO_ADDITIONAL_DEBIT",
+                                               "confirmed_at": created_at,
+                                               "event_keys": override_rows,
+                                               "confirmation_token": conferma_giacenza_token}}
+                           if override_rows else {}),
                         "status": "active",
                     }
                 )
