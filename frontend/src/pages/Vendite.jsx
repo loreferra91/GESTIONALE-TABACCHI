@@ -361,7 +361,7 @@ export default function Vendite() {
     if (!csvFile || !csvPreview?.contabilita_csv?.righe || csvUndoing || csvBusy.current) return;
     const token = override ? csvPreview.conferma_giacenza_token : null;
     if (!csvPreview.importabile && !token) return;
-    if (override && (!token || !window.confirm(`Confermi sotto la tua responsabilità? Le vendite antecedenti al conteggio fisico (${csvPreview.colonne_vendite_precedenti_alla_giacenza.join(", ")}) saranno registrate e contabilizzate SENZA ulteriore scarico. Se non sono già comprese nella giacenza, dovrai correggere la differenza.`))) return;
+    if (override && (!token || !window.confirm(`Confermi sotto la tua responsabilità? Le vendite antecedenti al conteggio fisico (${csvPreview.colonne_vendite_precedenti_alla_giacenza.join(", ")}) saranno registrate, contabilizzate e SCALATE dalla giacenza come tutte le altre. Se erano già comprese nel conteggio, potresti avere una giacenza teorica inferiore a quella reale. Verifica e rettifica durante la ricarica.`))) return;
     csvBusy.current = true;
     setCsvImporting(true);
     const fd = new FormData();
@@ -679,7 +679,7 @@ export default function Vendite() {
                   </div>
                 )}
                 <div className="mt-1 text-xs text-slate-500">
-                  Già importate da CSV: {formatNum(csvPreview.righe_csv_gia_importate || 0)} · nuove vendite da scalare: {formatNum(csvPreview.righe_da_scalare || 0)}
+                  Già importate da CSV: {formatNum(csvPreview.righe_csv_gia_importate || 0)} · nuove vendite da scalare: {formatNum(csvPreview.conferma_giacenza_token ? csvPreview.righe : csvPreview.righe_da_scalare || 0)}
                 </div>
               </div>
               <div className="flex gap-2">
@@ -728,7 +728,7 @@ export default function Vendite() {
                         <td className="whitespace-nowrap px-3 py-2 text-right font-mono">{formatEur(sale.prezzo)}</td>
                         <td className="whitespace-nowrap px-3 py-2">{sale.pagamento}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-xs">
-                          {sale.scala_giacenza ? "Scala 1 pezzo" : csvPreview.conferma_giacenza_token && sale.giacenza_motivo === "VENDITA_PRECEDENTE_AL_CONTEGGIO_FISICO" ? "Conferma: nessuno scarico" : "Bloccata: verifica giacenza"}
+                          {sale.scala_giacenza ? "Scala 1 pezzo" : csvPreview.conferma_giacenza_token && sale.giacenza_motivo === "VENDITA_PRECEDENTE_AL_CONTEGGIO_FISICO" ? "Conferma: scala 1 pezzo" : "Bloccata: verifica giacenza"}
                         </td>
                       </tr>
                     ))}
@@ -743,12 +743,13 @@ export default function Vendite() {
             )}
             {!csvPreview.importabile && (
               <div className={`mt-4 rounded-md border px-3 py-2 text-sm ${csvPreview.conferma_giacenza_token ? "border-amber-200 bg-amber-50 text-amber-900" : "border-red-200 bg-red-50 text-red-800"}`}>
-                {csvPreview.conferma_giacenza_token ? "Attenzione: puoi confermare comunque; le vendite antecedenti al conteggio saranno registrate senza ulteriore scarico. Verifica la giacenza fisica." : "Import bloccato per proteggere la giacenza."}
+                {csvPreview.conferma_giacenza_token ? "Attenzione: puoi confermare comunque; tutte le nuove vendite saranno scalate dalla giacenza. Verifica eventuali differenze fisiche durante la ricarica." : "Import bloccato per proteggere la giacenza."}
                 {csvPreview.colonne_senza_riferimento_giacenza?.length > 0 && <> Manca la data della rilevazione per: {csvPreview.colonne_senza_riferimento_giacenza.join(", ")}.</>}
                 {csvPreview.colonne_riferimento_giacenza_ambiguo?.length > 0 && <> Ricarica o ripristino non dimostrano lo scarico delle vendite precedenti nelle colonne: {csvPreview.colonne_riferimento_giacenza_ambiguo.join(", ")}.</>}
                 {csvPreview.colonne_vendite_precedenti_alla_giacenza?.length > 0 && <> Vendite antecedenti al conteggio fisico da riconciliare nelle colonne: {csvPreview.colonne_vendite_precedenti_alla_giacenza.join(", ")}.</>}
                 {csvPreview.colonne_non_trovate?.length > 0 && <> Colonne non configurate: {csvPreview.colonne_non_trovate.join(", ")}.</>}
                 {csvPreview.errori_giacenza?.length > 0 && <> Alcune vendite successive superano i pezzi disponibili.</>}
+                {csvPreview.errori_giacenza_conferma?.map(item => <div key={item.colonna}>Colonna {item.colonna}: {item.vendite_da_scalare} scarichi richiesti, {item.giacenza ?? "non rilevati"} disponibili. Conferma non consentita.</div>)}
               </div>
             )}
             {csvPreview.errori?.length > 0 && (
@@ -759,7 +760,7 @@ export default function Vendite() {
         {csvResult && (
           <div className="mt-3 text-sm bg-slate-50 border border-slate-200 rounded-md p-3">
             <span className="font-bold text-emerald-700">{csvResult.inseriti}</span> righe · saltate {csvResult.saltati} · delimitatore <code>{csvResult.delimitatore}</code>
-            {csvResult.righe_confermate_senza_scarico > 0 && <div className="mt-2 text-amber-800">{csvResult.righe_confermate_senza_scarico} vendite confermate senza ulteriore scarico.</div>}
+            {csvResult.righe_confermate_con_scarico > 0 && <div className="mt-2 text-amber-800">Vendite confermate con scarico nonostante il warning: {csvResult.righe_confermate_con_scarico}. Verifica la giacenza fisica.</div>}
             <div className="mt-2 flex flex-wrap gap-2">
               {Object.entries(csvResult.pagamenti || {}).map(([payment, count]) => (
                 <Badge key={payment} tone="info">
