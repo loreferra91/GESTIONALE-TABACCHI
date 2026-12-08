@@ -4,11 +4,12 @@ import { api, apiErrorMessage } from "../lib/api";
 import { Card, KpiCard, Badge, formatEur } from "../components/UI";
 import { useSortSearch, Th, SearchBar } from "../lib/tableHooks";
 import { toast } from "sonner";
+import { businessToday } from "../lib/businessDate";
 import { clearIdempotencyKey, idempotencyKeyFor } from "../lib/idempotency";
 
 export default function Cassa() {
   const [data, setData] = useState({ movimenti: [], saldo: 0, pagamenti: {} });
-  const today = new Date().toISOString().slice(0, 10);
+  const today = businessToday();
   const [form, setForm] = useState({ data: today, tipo: "ENTRATA", importo: 0, descrizione: "", operatore: "" });
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(null);

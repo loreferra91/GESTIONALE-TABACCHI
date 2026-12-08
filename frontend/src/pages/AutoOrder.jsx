@@ -32,6 +32,7 @@ export default function AutoOrder() {
   const [savedBatchKey, setSavedBatchKey] = useState("");
   const [savedConfirmationKey, setSavedConfirmationKey] = useState("");
   const [pendingOrders, setPendingOrders] = useState([]);
+  const [suppliesError, setSuppliesError] = useState("");
   const [receiptCandidates, setReceiptCandidates] = useState({});
   const [deliveryDrafts, setDeliveryDrafts] = useState({});
   const [supplierChanged, setSupplierChanged] = useState(false);
@@ -132,6 +133,7 @@ export default function AutoOrder() {
     setLoading(true);
     setError("");
     setComparisonError("");
+    setSuppliesError("");
     try {
       const r = await api.get("/auto-order", { timeout: 20000 });
       setData(r.data);
@@ -142,8 +144,9 @@ export default function AutoOrder() {
       try {
         const supplies = await api.get("/auto-order/forniture", { timeout: 20000 });
         setPendingOrders(Array.isArray(supplies.data) ? supplies.data : []);
-      } catch {
+      } catch (supplyError) {
         setPendingOrders([]);
+        setSuppliesError(apiErrorMessage(supplyError, "Forniture pendenti non disponibili. Riprova il caricamento prima di gestire le forniture."));
       }
       const forecast = await comparisonRequest;
       setComparison(forecast);
@@ -440,6 +443,7 @@ export default function AutoOrder() {
       {data?.data_quality && <p className={`mb-4 rounded border p-3 text-sm ${data.data_quality === "DATI_AFFIDABILI" ? "border-emerald-200 bg-emerald-50 text-emerald-900" : "border-amber-300 bg-amber-50 text-amber-900"}`}>Qualità dati: <b>{data.data_quality.replaceAll("_", " ")}</b>. {data.data_quality === "DATI_INCOERENTI" ? "Correggi le anomalie di forniture prima di confermare." : data.data_quality === "DATI_PARZIALI" ? "Verifica le vendite native e gli articoli segnalati prima di procedere." : "Vendite e giacenze operative disponibili nel database."}</p>}
       {data?.giorni_ritardo_dati > 1 && <p className="mb-4 rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Ultima vendita nativa registrata {data.giorni_ritardo_dati} giorni fa. Verifica che le vendite siano aggiornate prima di confermare.</p>}
 
+      {suppliesError && <p role="alert" data-testid="ao-supplies-error" className="mb-4 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">{suppliesError}</p>}
       {pendingOrders.length > 0 && <Card className="mb-4 p-4">
         <h2 className="mb-2 text-base font-bold">Forniture pendenti ({pendingOrders.length})</h2>
         <p className="mb-3 text-xs text-slate-600">L’arrivo previsto indica solo una consegna futura. Se la merce è già arrivata, cerca il carico registrato: la sua data effettiva verrà conservata senza aggiornare di nuovo il magazzino.</p>
@@ -657,7 +661,8 @@ export default function AutoOrder() {
               </tr>
               {expandedCode === r.codice && <tr className="ao-detail-row"><td colSpan={7}>
                 <div className="font-medium text-slate-800">{r.motivo}</div>
-                <div>Negozio {formatNum(r.giacenza_negozio ?? 0)} · Vending {formatNum(r.giacenza_vending ?? 0)} · Vendite {breveGg}gg {formatNum(r.venduto_breve ?? r.venduto_10gg)} · Domanda/giorno {formatNum(r.domanda_gg, 2)}</div>
+                <div>Negozio {formatNum(r.giacenza_negozio ?? 0)} · Vending {formatNum(r.giacenza_vending ?? 0)} · Vendite vending {formatNum(r.venduti_vending ?? 0)} · Vendite {breveGg}gg {formatNum(r.venduto_breve ?? r.venduto_10gg)} · Domanda/giorno {formatNum(r.domanda_gg, 2)}</div>
+                <div>Copertura negozio {r.copertura_negozio_gg == null ? "∞" : `${formatNum(r.copertura_negozio_gg)} gg`} · Copertura vending {r.copertura_vending_gg == null ? "∞" : `${formatNum(r.copertura_vending_gg)} gg`}</div>
                 <div>Target {formatNum(r.target_scorta)} · Lotto {formatNum(r.lotto_ordine)} · Valore listino {r.totale ? formatEur(r.totale) : "—"}</div>
               </td></tr>}
               </Fragment>

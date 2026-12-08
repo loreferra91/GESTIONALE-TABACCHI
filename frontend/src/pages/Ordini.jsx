@@ -5,10 +5,11 @@ import { Badge, Card, formatEur, formatNum } from "../components/UI";
 import { useSortSearch, Th, SearchBar } from "../lib/tableHooks";
 import { toast } from "sonner";
 import { clearIdempotencyKey, idempotencyKeyFor } from "../lib/idempotency";
+import { businessToday } from "../lib/businessDate";
 
 export default function Ordini() {
   const [allRows, setAllRows] = useState([]);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = businessToday();
   const [form, setForm] = useState({ data: today, codice: "", descrizione: "", quantita: 10, prezzo: 0 });
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(null);

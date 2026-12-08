@@ -49,6 +49,9 @@ const automaticProduct = {
   motivo: "COPERTURA 2gg < 7gg",
   qta_da_ordinare: 5,
   totale: 25,
+  venduti_vending: 3,
+  copertura_negozio_gg: 4,
+  copertura_vending_gg: 6,
 };
 const otherCategoryProduct = {
   ...automaticProduct,
@@ -104,6 +107,24 @@ afterEach(async () => {
   container.remove();
   jest.clearAllMocks();
   delete global.IS_REACT_ACT_ENVIRONMENT;
+});
+
+test("mostra le misure separate nei dettagli del prodotto", async () => {
+  const row = container.querySelector('[data-testid="ao-row-AUTO1"]');
+  await act(async () => row.querySelector(".ao-details-toggle").click());
+  const details = container.querySelector(".ao-detail-row").textContent;
+  expect(details).toContain("Vendite vending 3");
+  expect(details).toContain("Copertura negozio 4 gg");
+  expect(details).toContain("Copertura vending 6 gg");
+});
+
+test("segnala il fallimento della lettura forniture senza attribuirgli un calcolo errato", async () => {
+  api.get.mockImplementation(url => url === "/auto-order/forniture"
+    ? Promise.reject(new Error("unavailable"))
+    : Promise.resolve({ data: url === "/auto-order" ? response : null }));
+  await act(async () => container.querySelector('[data-testid="ao-refresh"]').click());
+  expect(container.querySelector('[data-testid="ao-supplies-error"]')).not.toBeNull();
+  expect(container.querySelector('[data-testid="ao-row-AUTO1"]')).not.toBeNull();
 });
 
 test("presenta il ciclo operativo senza import Excel obbligatorio", () => {

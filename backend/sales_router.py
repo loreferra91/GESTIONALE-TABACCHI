@@ -661,6 +661,28 @@ def create_sales_router(
         pagamento = str(body.pagamento or "CONTANTI").strip().upper()
         if not body.righe:
             raise HTTPException(422, "Il carrello è vuoto")
+        # Replay before reading the catalogue: a successful sale remains
+        # replayable even if a product has since changed or been removed.
+        fingerprint = _request_fingerprint({
+            "data": body.data,
+            "pagamento": pagamento,
+            "righe": body.righe,
+        })
+
+        def replay(existing):
+            if existing.get("request_fingerprint") != fingerprint:
+                raise HTTPException(409, "Chiave idempotente già usata con dati differenti")
+            if existing.get("status") != "active":
+                raise HTTPException(409, "Vendita Cassa Rapida già annullata o in elaborazione")
+            return existing
+
+        if key:
+            existing = await db.cassa_rapida_batches.find_one(
+                {"idempotency_key": key}, {"_id": 0}
+            )
+            if existing:
+                return replay(existing)
+
         batch_id = str(uuid.uuid4())
         prepared = []
         total = Decimal(0)
@@ -704,28 +726,6 @@ def create_sales_router(
                 raise HTTPException(422, f"Riga {index + 1}: {exc}") from exc
 
         total_float = normalize_money(total)
-        # The request identity must not change when the product's current
-        # price changes between a successful write and a client retry.
-        fingerprint = _request_fingerprint({
-            "data": body.data,
-            "pagamento": pagamento,
-            "righe": body.righe,
-        })
-
-        def replay(existing):
-            if existing.get("request_fingerprint") != fingerprint:
-                raise HTTPException(409, "Chiave idempotente già usata con dati differenti")
-            if existing.get("status") != "active":
-                raise HTTPException(409, "Vendita Cassa Rapida già annullata o in elaborazione")
-            return existing
-
-        if key:
-            existing = await db.cassa_rapida_batches.find_one(
-                {"idempotency_key": key}, {"_id": 0}
-            )
-            if existing:
-                return replay(existing)
-
         created_at = datetime.now(timezone.utc).isoformat()
         batch = {
             "id": batch_id,

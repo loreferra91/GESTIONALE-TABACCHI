@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { businessToday } from "../lib/businessDate";
 import Layout from "../components/Layout";
 import { api, apiErrorMessage } from "../lib/api";
 import { Card, KpiCard, formatEur } from "../components/UI";
@@ -8,7 +9,7 @@ import { clearIdempotencyKey, idempotencyKeyFor } from "../lib/idempotency";
 
 export default function ScontriniVending() {
   const [data, setData] = useState({ movimenti: [], totale: 0 });
-  const today = new Date().toISOString().slice(0, 10);
+  const today = businessToday();
   const [form, setForm] = useState({ data: today, importo: 0, descrizione: "", operatore: "" });
 
   const { rows, sortKey, sortDir, toggle, query, setQuery } = useSortSearch(data.movimenti, {
