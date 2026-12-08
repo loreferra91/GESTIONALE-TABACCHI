@@ -6,12 +6,13 @@ import { toast } from "sonner";
 import { CheckCircle, Clock, FileXls, Plus, Trash, Warning, Lightning } from "@phosphor-icons/react";
 import ConfirmDialog from "../components/ConfirmDialog";
 import { defaultLotForCategory } from "../lib/categories";
+import { businessToday } from "../lib/businessDate";
 
 export default function Carico() {
   const [prodotti, setProdotti] = useState([]);
   const [smartVenueCodes, setSmartVenueCodes] = useState(new Set());
   const [smartVenueBarcodes, setSmartVenueBarcodes] = useState(new Map());
-  const today = new Date().toISOString().slice(0, 10);
+  const today = businessToday();
   const [data, setData] = useState(today);
   const [sorgente, setSorgente] = useState("carico manuale");
   const [supplierBatchKey, setSupplierBatchKey] = useState("");
@@ -26,22 +27,36 @@ export default function Carico() {
   const [confirmingReceipt, setConfirmingReceipt] = useState(null);
   const [cancellingBatch, setCancellingBatch] = useState(null);
   const [idempotencyKey, setIdempotencyKey] = useState(() => createIdempotencyKey());
+  const [loadError, setLoadError] = useState("");
+  const [loadingInitial, setLoadingInitial] = useState(false);
 
-  useEffect(() => {
-    Promise.all([
+  const loadInitial = async () => {
+    setLoadingInitial(true);
+    setLoadError("");
+    const [products, receipts, smartVenue] = await Promise.allSettled([
       api.get("/prodotti", { params: { limit: 5000 } }),
       api.get("/ordini", { params: { limit: 100 } }),
       api.get("/smart-venue"),
-    ]).then(([productsResponse, receiptsResponse, smartVenueResponse]) => {
-      const smartVenueRows = smartVenueResponse.data || [];
-      setProdotti(productsResponse.data || []);
-      setRecentReceipts((receiptsResponse.data || []).filter(row => row.smart_venue_applicabile));
+    ]);
+    const failed = [];
+    if (products.status === "fulfilled") setProdotti(products.value.data || []);
+    else failed.push("catalogo prodotti");
+    if (receipts.status === "fulfilled") setRecentReceipts((receipts.value.data || []).filter(row => row.smart_venue_applicabile));
+    else failed.push("carichi recenti");
+    if (smartVenue.status === "fulfilled") {
+      const smartVenueRows = smartVenue.value.data || [];
       setSmartVenueCodes(new Set(smartVenueRows.map(row => row.codice)));
       setSmartVenueBarcodes(new Map(smartVenueRows.map(row => [
         row.codice,
         String(row.barcode || row.barcodes?.[0] || "").trim(),
       ])));
-    });
+    } else failed.push("Smart Venue");
+    if (failed.length) setLoadError(`Impossibile caricare: ${failed.join(", ")}. Riprova.`);
+    setLoadingInitial(false);
+  };
+
+  useEffect(() => {
+    loadInitial();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const reloadRecentReceipts = async () => {
@@ -77,17 +92,26 @@ export default function Carico() {
   };
 
   const importFromAO = async () => {
-    const r = await api.get("/auto-order");
-    const nuove = (r.data.righe || []).map((x, idx) => ({
-      _uid: `c-ao-${Date.now()}-${idx}`,
-      codice: x.codice, descrizione: x.descrizione, quantita: x.qta_da_ordinare, prezzo: x.prezzo,
-    }));
-    setRighe(nuove);
-    setSorgente("da auto-order (modificato)");
-    setSupplierBatchKey("");
-    setImportPreview(null);
-    setLastReceipt(null);
-    toast.success(`${nuove.length} righe importate dall'Auto-Order — modifica le quantità e conferma`);
+    if (righe.length && !window.confirm("Sostituire le righe del carico corrente con la proposta Auto-Order?")) return;
+    setImporting(true);
+    try {
+      const r = await api.get("/auto-order");
+      const nuove = (r.data.righe || []).map((x, idx) => ({
+        _uid: `c-ao-${Date.now()}-${idx}`,
+        codice: x.codice, descrizione: x.descrizione, quantita: x.qta_da_ordinare, prezzo: x.prezzo,
+      }));
+      setRighe(nuove);
+      setSorgente("da auto-order (modificato)");
+      setSupplierBatchKey("");
+      setImportPreview(null);
+      setLastReceipt(null);
+      setIdempotencyKey(createIdempotencyKey());
+      toast.success(`${nuove.length} righe importate dall'Auto-Order — modifica le quantità e conferma`);
+    } catch (error) {
+      toast.error(apiErrorMessage(error, "Impossibile caricare la proposta Auto-Order"));
+    } finally {
+      setImporting(false);
+    }
   };
 
   const importAutoOrderExcel = async (event) => {
@@ -98,6 +122,7 @@ export default function Carico() {
       toast.error("Seleziona il file .xlsx esportato da Auto-Order");
       return;
     }
+    if (righe.length && !window.confirm("Sostituire le righe del carico corrente con quelle del file Excel?")) return;
     setImporting(true);
     try {
       const formData = new FormData();
@@ -131,6 +156,8 @@ export default function Carico() {
   const totale = righe.reduce((s, r) => s + (r.quantita || 0) * (r.prezzo || 0), 0);
   const pezziTot = righe.reduce((s, r) => s + (r.quantita || 0), 0);
   const nonRiconosciute = righe.filter(r => r.codice && !prodMap.has(r.codice.trim())).length;
+  const invalidRows = righe.filter(r => !String(r.codice || "").trim() || !Number.isInteger(Number(r.quantita)) || Number(r.quantita) <= 0);
+  const canConfirm = righe.length > 0 && invalidRows.length === 0;
 
   const filtered = useMemo(() => {
     if (!q) return [];
@@ -139,8 +166,8 @@ export default function Carico() {
   }, [q, prodotti]);
 
   const carica = async () => {
-    const valide = righe.filter(r => r.codice && r.quantita > 0);
-    if (!valide.length) return toast.error("Nessuna riga valida");
+    if (!canConfirm) return toast.error("Completa o rimuovi tutte le righe: codice e quantità intera positiva sono obbligatori");
+    const valide = righe.map(row => ({ ...row, codice: row.codice.trim() }));
     setSaving(true);
     try {
       const r = await api.post("/ordini/bulk", {
@@ -166,7 +193,11 @@ export default function Carico() {
       setImportPreview(null);
       setIdempotencyKey(createIdempotencyKey());
       setConfirmOpen(false);
-      await reloadRecentReceipts();
+      try {
+        await reloadRecentReceipts();
+      } catch (error) {
+        toast.error(apiErrorMessage(error, "Carico salvato, ma impossibile aggiornare la lista dei carichi recenti"));
+      }
     } catch (err) {
       toast.error(apiErrorMessage(err, "Errore durante il carico"));
     } finally {
@@ -231,6 +262,11 @@ export default function Carico() {
         </div>
       </Card>
 
+      {loadError && <div role="alert" data-testid="carico-load-error" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+        <span>{loadError}</span>
+        <button type="button" onClick={loadInitial} disabled={loadingInitial} className="rounded border border-amber-500 px-3 py-1 font-semibold disabled:opacity-50">{loadingInitial ? "Caricamento…" : "Riprova"}</button>
+      </div>}
+
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
         <KpiCard label="Righe carico" value={formatNum(righe.length)} />
         <KpiCard label="Pezzi totali" value={formatNum(pezziTot)} />
@@ -253,7 +289,7 @@ export default function Carico() {
               <FileXls size={17} weight="bold" /> {importing ? "Lettura Excel…" : "Importa Excel Auto-Order"}
               <input data-testid="carico-import-excel" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={importAutoOrderExcel} className="sr-only" disabled={importing} />
             </label>
-            <button data-testid="carico-import-ao" onClick={importFromAO} className="flex items-center gap-2 bg-white border border-slate-300 text-slate-900 rounded-md px-3 py-2 text-sm hover:bg-slate-50 transition-colors">
+            <button data-testid="carico-import-ao" onClick={importFromAO} disabled={importing} className="flex items-center gap-2 bg-white border border-slate-300 text-slate-900 rounded-md px-3 py-2 text-sm hover:bg-slate-50 transition-colors disabled:opacity-50">
               <Lightning size={16} /> Precompila da Auto-Order
             </button>
             <button data-testid="carico-add-empty" onClick={addEmpty} className="flex items-center gap-2 bg-white border border-slate-300 text-slate-900 rounded-md px-3 py-2 text-sm hover:bg-slate-50 transition-colors">
@@ -330,7 +366,7 @@ export default function Carico() {
                       <input value={r.descrizione} onChange={e => updateRow(i, "descrizione", e.target.value)} className="border rounded-md px-2 py-1 text-sm w-full" />
                     </td>
                     <td className="text-right">
-                      <input type="number" min={0} value={r.quantita} onChange={e => updateRow(i, "quantita", parseInt(e.target.value) || 0)} className="border rounded-md px-2 py-1 text-sm font-mono w-20 text-right" data-testid={`carico-row-${i}-qta`} />
+                      <input type="number" min={1} step={1} value={r.quantita} onChange={e => updateRow(i, "quantita", e.target.value === "" ? 0 : Number(e.target.value))} className="border rounded-md px-2 py-1 text-sm font-mono w-20 text-right" data-testid={`carico-row-${i}-qta`} />
                     </td>
                     <td className="text-right">
                       <input type="number" step="0.01" min={0} value={r.prezzo} onChange={e => updateRow(i, "prezzo", parseFloat(e.target.value) || 0)} className="border rounded-md px-2 py-1 text-sm font-mono w-24 text-right" />
@@ -353,11 +389,13 @@ export default function Carico() {
         </div>
       </Card>
 
+      {invalidRows.length > 0 && <p role="alert" data-testid="carico-invalid-rows" className="mb-4 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm font-semibold text-amber-900">Completa o rimuovi {formatNum(invalidRows.length)} {invalidRows.length === 1 ? "riga" : "righe"}: ogni riga richiede codice e quantità intera positiva. Il carico resta bloccato.</p>}
+
       <div className="flex justify-end gap-3">
         <button data-testid="carico-clear" onClick={() => { setRighe([]); setImportPreview(null); }} disabled={!righe.length} className="border border-slate-300 bg-white text-slate-900 rounded-md px-4 py-2 text-sm hover:bg-slate-50 transition-colors disabled:opacity-40">
           Svuota
         </button>
-        <button data-testid="carico-conferma" onClick={() => setConfirmOpen(true)} disabled={saving || righe.filter(r => r.codice && r.quantita > 0).length === 0} className="bg-emerald-600 hover:bg-emerald-700 text-white rounded-md px-6 py-2 text-sm font-bold transition-colors disabled:opacity-40">
+        <button data-testid="carico-conferma" onClick={() => setConfirmOpen(true)} disabled={saving || !canConfirm} className="bg-emerald-600 hover:bg-emerald-700 text-white rounded-md px-6 py-2 text-sm font-bold transition-colors disabled:opacity-40">
           {saving ? "Carico in corso…" : `Conferma ordine e carico (${formatEur(totale)})`}
         </button>
       </div>
@@ -436,7 +474,7 @@ export default function Carico() {
       >
         {importPreview && <p className="mb-3 rounded-md bg-slate-100 p-3 text-xs"><b>{importPreview.file}</b>{importPreview.fornitore ? ` · ${importPreview.fornitore}` : ""}<br/>{importPreview.selezione || "Tutte le categorie"}</p>}
         <div className="grid grid-cols-3 gap-2 rounded-md border border-slate-200 p-3 text-center">
-          <div><span className="block text-xs text-slate-500">Prodotti</span><b>{formatNum(righe.filter(r => r.codice && r.quantita > 0).length)}</b></div>
+          <div><span className="block text-xs text-slate-500">Prodotti</span><b>{formatNum(righe.length)}</b></div>
           <div><span className="block text-xs text-slate-500">Pezzi</span><b>{formatNum(pezziTot)}</b></div>
           <div><span className="block text-xs text-slate-500">Valore</span><b>{formatEur(totale)}</b></div>
         </div>

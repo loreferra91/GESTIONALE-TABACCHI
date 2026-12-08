@@ -231,7 +231,7 @@ def test_restock_fills_to_capacity_and_leaves_remaining_shop_stock(monkeypatch):
     assert result["quantita_caricata"] == 2
     assert result["nuova_giacenza"] == 4
     assert result["giacenza_magazzino_residua"] == 3
-    assert vending.updates[0][0] == {"id": "v1", "giacenza": 2}
+    assert vending.updates[0][0] == {"id": "v1", "giacenza": 2, "capacita_max": 4}
     assert vending.updates[0][1]["$inc"] == {"giacenza": 2}
     assert vending.updates[0][1]["$set"]["giacenza_sorgente"] == "RICARICA"
     assert vending.updates[0][1]["$set"]["giacenza_aggiornata_il"]
@@ -295,13 +295,91 @@ def test_restock_accepts_partial_manual_quantity(monkeypatch):
 
     assert result["quantita_caricata"] == 1
     assert result["nuova_giacenza"] == 3
-    assert vending.updates[0][0] == {"id": "v1", "giacenza": 2}
+    assert vending.updates[0][0] == {"id": "v1", "giacenza": 2, "capacita_max": 5}
     assert vending.updates[0][1]["$inc"] == {"giacenza": 1}
     assert vending.updates[0][1]["$set"]["giacenza_sorgente"] == "RICARICA"
     assert vending.updates[0][1]["$set"]["giacenza_aggiornata_il"]
     assert prodotti.updates == [
             ({"codice": "P1", "giacenza_negozio": 10}, {"$inc": {"giacenza_negozio": -1, "giacenza_vending": 1}})
     ]
+
+
+def test_capacity_edit_rejects_restock_that_arrives_after_validation(monkeypatch):
+    database = AsyncMongoMockClient()["capacity_edit_race"]
+    monkeypatch.setattr(server, "db", database)
+
+    async def scenario():
+        await database.vending.insert_one({
+            "id": "v1", "colonna": "A01", "codice": "P1",
+            "giacenza": 2, "capacita_max": 5, "soglia_minima": 2,
+        })
+        collection_type = type(database.vending)
+        original_update = collection_type.update_one
+        injected = False
+
+        async def concurrent_restock(collection, query, update, *args, **kwargs):
+            nonlocal injected
+            if collection.name == "vending" and update.get("$set", {}).get("capacita_max") == 3 and not injected:
+                injected = True
+                await original_update(collection, {"id": "v1"}, {"$inc": {"giacenza": 3}})
+            return await original_update(collection, query, update, *args, **kwargs)
+
+        monkeypatch.setattr(collection_type, "update_one", concurrent_restock)
+        with pytest.raises(HTTPException) as caught:
+            await server.update_vending("v1", {"capacita_max": 3})
+        return caught.value, await database.vending.find_one({"id": "v1"})
+
+    error, column = asyncio.run(scenario())
+    assert error.status_code == 409
+    assert column["giacenza"] == 5
+    assert column["capacita_max"] == 5
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_restock_rejects_capacity_change_after_validation(monkeypatch, complete):
+    database = AsyncMongoMockClient()[f"restock_capacity_race_{complete}"]
+    monkeypatch.setattr(server, "db", database)
+
+    async def scenario():
+        await database.vending.insert_one({
+            "id": "v1", "colonna": "A01", "codice": "P1",
+            "giacenza": 2, "capacita_max": 5, "soglia_minima": 2,
+        })
+        await database.prodotti.insert_one({
+            "codice": "P1", "giacenza_negozio": 10, "giacenza_vending": 2,
+        })
+        collection_type = type(database.vending)
+        original_update = collection_type.update_one
+        injected = False
+
+        async def concurrent_capacity_edit(collection, query, update, *args, **kwargs):
+            nonlocal injected
+            if collection.name == "vending" and "$inc" in update and not injected:
+                injected = True
+                await original_update(collection, {"id": "v1"}, {"$set": {"capacita_max": 3}})
+            return await original_update(collection, query, update, *args, **kwargs)
+
+        monkeypatch.setattr(collection_type, "update_one", concurrent_capacity_edit)
+        with pytest.raises(HTTPException) as caught:
+            if complete:
+                await server.ricarica_vending_completa({
+                    "idempotency_key": "capacity-race-complete",
+                    "righe": [{"id": "v1", "quantita": 3}],
+                })
+            else:
+                await server.ricarica_vending("v1", restock_body(3, "capacity-race"))
+        return (
+            caught.value,
+            await database.vending.find_one({"id": "v1"}),
+            await database.prodotti.find_one({"codice": "P1"}),
+        )
+
+    error, column, product = asyncio.run(scenario())
+    assert error.status_code == 409
+    assert column["giacenza"] == 2
+    assert column["capacita_max"] == 3
+    assert product["giacenza_negozio"] == 10
+    assert product["giacenza_vending"] == 2
 
 
 def test_restock_rejects_when_warehouse_is_empty(monkeypatch):

@@ -3,11 +3,11 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone, timedelta
 import asyncio
 import hashlib
-import io
 import json
 import logging
 import os
 import secrets
+import tempfile
 import uuid
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
@@ -30,6 +30,9 @@ BACKUP_COLLECTIONS = [
 ]
 BACKUP_FILE_FORMAT = "gestionale-tabacchi-backup"
 BACKUP_FILE_VERSION = 1
+MAX_BACKUP_FILE_BYTES = 100 * 1024 * 1024
+BACKUP_WRITE_GATE_ID = "backup-write-gate"
+BACKUP_GATE_LEASE = timedelta(hours=6)
 OPTIONAL_BACKUP_COLLECTIONS = {
     "vendite_storni", "vendite_bulk_imports", "cassa_rapida_batches", "vending_operations",
     "scontrini_vending", "cassa_vending_stato",
@@ -507,11 +510,92 @@ def create_backup_router(
             })
         except DuplicateKeyError as exc:
             raise HTTPException(409, "Un altro ripristino è già in corso") from exc
+        gate_acquired = False
+        try:
+            try:
+                await database.operation_locks.update_one(
+                    {"_id": BACKUP_WRITE_GATE_ID},
+                    {"$setOnInsert": {"writers": {}, "restoring": False}},
+                    upsert=True,
+                )
+            except DuplicateKeyError:
+                # Another request created the gate concurrently.
+                pass
+            gate = await database.operation_locks.find_one({"_id": BACKUP_WRITE_GATE_ID})
+            previous_started = (gate or {}).get("restore_started_at")
+            if (
+                gate and gate.get("restoring") and previous_started
+                and previous_started <= (now - BACKUP_GATE_LEASE).isoformat()
+            ):
+                # The previous restore lock expired before this one could be
+                # inserted. Recover its orphaned gate after the same lease.
+                await database.operation_locks.update_one(
+                    {"_id": BACKUP_WRITE_GATE_ID, "restore_token": gate.get("restore_token")},
+                    {"$set": {"restoring": False},
+                     "$unset": {"restore_token": "", "restore_started_at": ""}},
+                )
+            # A request already admitted must finish before the pre-restore
+            # snapshot. The conditional update closes the race with new writes.
+            for attempt in range(300):
+                gate = await database.operation_locks.find_one({"_id": BACKUP_WRITE_GATE_ID})
+                stale = [
+                    writer for writer, expires in (gate.get("writers") or {}).items()
+                    if expires <= datetime.now(timezone.utc).isoformat()
+                ]
+                if stale:
+                    await database.operation_locks.update_one(
+                        {"_id": BACKUP_WRITE_GATE_ID},
+                        {"$unset": {f"writers.{writer}": "" for writer in stale}},
+                    )
+                result = await database.operation_locks.update_one(
+                    {"_id": BACKUP_WRITE_GATE_ID, "writers": {}, "restoring": False},
+                    {"$set": {"restoring": True, "restore_token": token,
+                              "restore_started_at": now.isoformat()}},
+                )
+                if result.matched_count:
+                    gate_acquired = True
+                    break
+                await asyncio.sleep(0.1)
+            if not gate_acquired:
+                raise HTTPException(503, "Ripristino in attesa di operazioni ancora attive; riprovare")
+            yield
+        finally:
+            try:
+                if gate_acquired:
+                    await database.operation_locks.update_one(
+                        {"_id": BACKUP_WRITE_GATE_ID, "restore_token": token},
+                        {"$set": {"restoring": False},
+                         "$unset": {"restore_token": "", "restore_started_at": ""}},
+                    )
+            finally:
+                await database.operation_locks.delete_one(
+                    {"_id": "backup-restore", "token": token}
+                )
+
+    @asynccontextmanager
+    async def mutation_gate():
+        database = get_database()
+        token = uuid.uuid4().hex
+        try:
+            await database.operation_locks.update_one(
+                {"_id": BACKUP_WRITE_GATE_ID},
+                {"$setOnInsert": {"writers": {}, "restoring": False}},
+                upsert=True,
+            )
+        except DuplicateKeyError:
+            pass
+        result = await database.operation_locks.update_one(
+            {"_id": BACKUP_WRITE_GATE_ID, "restoring": False},
+            {"$set": {f"writers.{token}": (datetime.now(timezone.utc) + BACKUP_GATE_LEASE).isoformat()}},
+        )
+        if not result.matched_count:
+            raise HTTPException(503, "Ripristino in corso: operazione temporaneamente sospesa")
         try:
             yield
         finally:
-            await database.operation_locks.delete_one(
-                {"_id": "backup-restore", "token": token}
+            await database.operation_locks.update_one(
+                {"_id": BACKUP_WRITE_GATE_ID},
+                {"$unset": {f"writers.{token}": ""}},
             )
 
     @router.post("/backup/create")
@@ -573,10 +657,31 @@ def create_backup_router(
             "counts": {name: len(docs) for name, docs in collections.items()},
             "checksums": meta.get("checksums") or {}, "collections": collections,
         }
-        content = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
+        content = tempfile.SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b")
+        size = 0
+        try:
+            encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), default=str)
+            for part in encoder.iterencode(payload):
+                encoded = part.encode("utf-8")
+                size += len(encoded)
+                if size > MAX_BACKUP_FILE_BYTES:
+                    raise HTTPException(413, "Backup troppo grande per l'importazione tramite file")
+                content.write(encoded)
+            content.seek(0)
+        except Exception:
+            content.close()
+            raise
+
+        def stream_content():
+            try:
+                while chunk := content.read(1024 * 64):
+                    yield chunk
+            finally:
+                content.close()
+
         timestamp = str(meta.get("created_at") or datetime.now(timezone.utc).isoformat())[:19].replace(":", "-")
         return StreamingResponse(
-            io.BytesIO(content), media_type="application/json",
+            stream_content(), media_type="application/json",
             headers={"Content-Disposition": f'attachment; filename="gestionale-backup-{timestamp}.json"'},
         )
 
@@ -595,21 +700,28 @@ def create_backup_router(
                 f"Prima del ripristino {datetime.now(timezone.utc).strftime('%d/%m/%Y %H:%M')}",
                 "pre-restore",
             )
-            await run_transactionally(lambda session: restore_collections(collections, session))
             if "vending" in collections:
-                await database.vending.update_many({}, {"$set": {
-                    "giacenza_aggiornata_il": meta.get("created_at"),
-                    "giacenza_sorgente": "BACKUP_RIPRISTINATO",
-                }})
-            await database.backup_snapshots.update_one(
-                {"id": snapshot_id},
-                {"$set": {"last_restored_at": datetime.now(timezone.utc).isoformat()}},
-            )
-            return {"ok": True, "restored": snapshot_id, "pre_restore_backup": pre_restore["id"]}
+                collections["vending"] = [
+                    {**doc, "giacenza_aggiornata_il": meta.get("created_at"),
+                     "giacenza_sorgente": "BACKUP_RIPRISTINATO"}
+                    for doc in collections["vending"]
+                ]
+            await run_transactionally(lambda session: restore_collections(collections, session))
+            metadata_updated = True
+            try:
+                await database.backup_snapshots.update_one(
+                    {"id": snapshot_id},
+                    {"$set": {"last_restored_at": datetime.now(timezone.utc).isoformat()}},
+                )
+            except Exception:
+                metadata_updated = False
+                logging.exception("Ripristino completato, metadati dello snapshot non aggiornati")
+            return {"ok": True, "restored": snapshot_id, "pre_restore_backup": pre_restore["id"],
+                    "metadata_updated": metadata_updated}
 
     @router.post("/backup/restore-file")
     async def backup_restore_file(file: UploadFile = File(...)):
-        raw = await read_capped(file)
+        raw = await read_capped(file, max_bytes=MAX_BACKUP_FILE_BYTES)
         try:
             payload = json.loads(raw.decode("utf-8-sig"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -622,12 +734,14 @@ def create_backup_router(
                 f"Prima del ripristino file {datetime.now(timezone.utc).strftime('%d/%m/%Y %H:%M')}",
                 "pre-restore-file",
             )
-            await run_transactionally(lambda session: restore_collections(collections, session))
             if "vending" in collections:
-                await database.vending.update_many({}, {"$set": {
-                    "giacenza_aggiornata_il": payload.get("created_at") or datetime.now(timezone.utc).isoformat(),
-                    "giacenza_sorgente": "BACKUP_FILE_RIPRISTINATO",
-                }})
+                updated_at = payload.get("created_at") or datetime.now(timezone.utc).isoformat()
+                collections["vending"] = [
+                    {**doc, "giacenza_aggiornata_il": updated_at,
+                     "giacenza_sorgente": "BACKUP_FILE_RIPRISTINATO"}
+                    for doc in collections["vending"]
+                ]
+            await run_transactionally(lambda session: restore_collections(collections, session))
             return {
                 "ok": True, "file": file.filename,
                 "restored_docs": sum(len(docs) for docs in collections.values()),
@@ -645,6 +759,7 @@ def create_backup_router(
         "validate_backup_file": validate_backup_file,
         "restore_collections": restore_collections,
         "restore_lock": restore_lock,
+        "mutation_gate": mutation_gate,
         "backup_create": backup_create,
         "backup_cleanup_preview": backup_cleanup_preview,
         "backup_cleanup": backup_cleanup,

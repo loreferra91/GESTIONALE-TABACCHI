@@ -3,6 +3,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Res
 from fastapi.staticfiles import StaticFiles
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
+from starlette.routing import Match
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import UpdateOne
 from pymongo.errors import OperationFailure
@@ -292,6 +293,26 @@ AGENT_SERVICE_PATHS = frozenset({
 audit_router, _record_audit_event, list_audit_events = create_audit_router(
     get_database=lambda: db,
 )
+
+
+@app.middleware("http")
+async def pause_mutations_during_restore(request: Request, call_next):
+    """Drain admitted API writes before restoring backed-up collections."""
+    path = request.scope["path"]
+    if (
+        request.method in _SAFE_METHODS
+        or not path.startswith("/api/")
+        or path == "/api/backup/restore-file"
+        or (path.startswith("/api/backup/") and path.endswith("/restore"))
+        or str(os.environ.get("ENVIRONMENT") or "").lower() == "test"
+        or not any(route.matches(request.scope)[0] == Match.FULL for route in app.router.routes)
+    ):
+        return await call_next(request)
+    try:
+        async with backup["mutation_gate"]():
+            return await call_next(request)
+    except HTTPException as exc:
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
 
 
 @app.middleware("http")

@@ -22,6 +22,10 @@ Use one directive per entry:
 
 - Always push commits containing completed changes for the Gestionale project to `origin/main`, so Render's automatic deployment starts, unless explicitly told not to push.
 
+<!-- observed: 2026-12-08 | status: active -->
+
+- Always assign specialized sector subagents to fix issues found in a comprehensive Gestionale review, with distinct ownership and integrated verification.
+
 ## Related
 
 - [Agent workspace](/concepts/agent-workspace)

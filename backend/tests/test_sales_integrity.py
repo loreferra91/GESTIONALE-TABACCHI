@@ -190,6 +190,58 @@ def test_pos_retry_uses_original_request_after_catalog_price_changes(monkeypatch
     assert count == 1
 
 
+def test_pos_retry_succeeds_after_product_is_removed(monkeypatch):
+    database = AsyncMongoMockClient()["pos_removed_product_replay"]
+    monkeypatch.setattr(server, "db", database)
+
+    async def scenario():
+        await database.prodotti.insert_one({
+            "id": "p1", "codice": "P1", "descrizione": "Uno", "prezzo": 2,
+            "giacenza_negozio": 5, "venduti_negozio": 0,
+        })
+        body = server.CassaRapidaIn(
+            data="2026-10-18T16:00:00Z", idempotency_key="pos-removed-replay-001",
+            righe=[{"codice": "P1", "quantita": 1}],
+        )
+        first = await server.vendita_cassa_rapida(body)
+        await database.prodotti.delete_one({"codice": "P1"})
+        replay = await server.vendita_cassa_rapida(body)
+        return first, replay, await database.vendite.count_documents({})
+
+    first, replay, count = asyncio.run(scenario())
+    assert replay["id"] == first["id"]
+    assert replay["totale"] == first["totale"] == 2
+    assert count == 1
+
+
+@pytest.mark.parametrize("quantity", [1.9, True, "1.9"])
+def test_pos_rejects_non_integer_quantity_without_writes(monkeypatch, quantity):
+    database = AsyncMongoMockClient()["pos_invalid_quantity"]
+    monkeypatch.setattr(server, "db", database)
+
+    async def scenario():
+        await database.prodotti.insert_one({
+            "id": "p1", "codice": "P1", "descrizione": "Uno", "prezzo": 2,
+            "giacenza_negozio": 5, "venduti_negozio": 0,
+        })
+        body = server.CassaRapidaIn(
+            data="2026-10-18T16:00:00Z",
+            righe=[{"codice": "P1", "quantita": quantity}],
+        )
+        with pytest.raises(HTTPException) as caught:
+            await server.vendita_cassa_rapida(body)
+        return (
+            caught.value,
+            await database.prodotti.find_one({"codice": "P1"}),
+            await database.vendite.count_documents({}),
+        )
+
+    error, product, sales = asyncio.run(scenario())
+    assert error.status_code == 422
+    assert product["giacenza_negozio"] == 5
+    assert sales == 0
+
+
 def test_pos_cash_entry_cannot_be_deleted_outside_batch_undo(monkeypatch):
     database = AsyncMongoMockClient()["pos_cash_entry_guard"]
     monkeypatch.setattr(server, "db", database)

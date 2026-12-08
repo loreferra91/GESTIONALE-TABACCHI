@@ -441,10 +441,15 @@ def create_vending_router(
         if "soglia_minima" in allowed:
             allowed["soglia_minima"] = threshold
         result = await database.vending.update_one(
-            {"id": column_id}, {"$set": allowed}
+            {
+                "id": column_id,
+                "giacenza": current.get("giacenza"),
+                "capacita_max": current.get("capacita_max"),
+            },
+            {"$set": allowed},
         )
         if result.matched_count == 0:
-            raise HTTPException(404, "not found")
+            raise HTTPException(409, "La colonna è cambiata nel frattempo: aggiorna la pagina e riprova")
         return await database.vending.find_one({"id": column_id}, {"_id": 0})
 
     @router.post("/vending/{column_id}/ricarica")
@@ -515,7 +520,8 @@ def create_vending_router(
             new_stock = stock + quantity
             updated_at = datetime.now(timezone.utc).isoformat()
             vending_result = await database.vending.update_one(
-                {"id": column_id, "giacenza": column.get("giacenza", 0)},
+                {"id": column_id, "giacenza": column.get("giacenza"),
+                 "capacita_max": column.get("capacita_max")},
                 {"$inc": {"giacenza": quantity}, "$set": {
                     "giacenza_aggiornata_il": updated_at,
                     "giacenza_sorgente": "RICARICA",
@@ -717,6 +723,7 @@ def create_vending_router(
                 "colonna": column_name,
                 "codice": code,
                 "giacenza": stock,
+                "capacita_max": column.get("capacita_max"),
                 "quantita": quantity,
             })
             requested_by_code[code] = requested_by_code.get(code, 0) + quantity
@@ -755,7 +762,8 @@ def create_vending_router(
                     item["giacenza_aggiornata_il"] = original.get("giacenza_aggiornata_il")
                     item["giacenza_sorgente"] = original.get("giacenza_sorgente")
                     result = await database.vending.update_one(
-                        {"id": item["id"], "giacenza": item["giacenza"]},
+                        {"id": item["id"], "giacenza": item["giacenza"],
+                         "capacita_max": item["capacita_max"]},
                         {"$inc": {"giacenza": item["quantita"]}, "$set": {
                             "giacenza_aggiornata_il": updated_at,
                             "giacenza_sorgente": "RICARICA_COMPLETA",

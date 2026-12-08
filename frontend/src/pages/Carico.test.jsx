@@ -16,6 +16,15 @@ jest.mock("sonner", () => ({
 
 import Carico from "./Carico";
 import { api } from "../lib/api";
+import { toast } from "sonner";
+
+const write = async (input, value) => {
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+    setter.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+};
 
 const product = {
   id: "product-1",
@@ -145,5 +154,52 @@ test("annulla in blocco un carico Excel ancora pendente", async () => {
 
   expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining("Auto-Order Excel"));
   expect(api.post).toHaveBeenCalledWith("/ordini/bulk/receipt-1/annulla");
+  confirmSpy.mockRestore();
+});
+
+test("blocca il carico se una riga del riepilogo sarebbe esclusa dal salvataggio", async () => {
+  await write(container.querySelector('[data-testid="carico-search"]'), "SIG1");
+  await act(async () => container.querySelector('[data-testid="carico-add-SIG1"]').click());
+  await act(async () => container.querySelector('[data-testid="carico-add-empty"]').click());
+  await write(container.querySelector('[data-testid="carico-row-1-qta"]'), "3");
+
+  expect(container.querySelector('[data-testid="carico-invalid-rows"]').textContent).toContain("1 riga");
+  expect(container.querySelector('[data-testid="carico-conferma"]').disabled).toBe(true);
+  expect(api.post).not.toHaveBeenCalledWith("/ordini/bulk", expect.anything());
+
+  await act(async () => container.querySelector('[data-testid="carico-row-1"] button').click());
+  expect(container.querySelector('[data-testid="carico-conferma"]').disabled).toBe(false);
+});
+
+test("mantiene il catalogo disponibile se fallisce solo Smart Venue e consente di riprovare", async () => {
+  await act(async () => root.unmount());
+  api.get.mockImplementation(path => {
+    if (path === "/prodotti") return Promise.resolve({ data: [product] });
+    if (path === "/ordini") return Promise.resolve({ data: [] });
+    if (path === "/smart-venue") return Promise.reject(new Error("unavailable"));
+    return Promise.reject(new Error(`Unexpected GET ${path}`));
+  });
+  root = createRoot(container);
+  await act(async () => root.render(<Carico />));
+
+  expect(container.querySelector('[data-testid="carico-load-error"]').textContent).toContain("Smart Venue");
+  await write(container.querySelector('[data-testid="carico-search"]'), "SIG1");
+  expect(container.querySelector('[data-testid="carico-add-SIG1"]')).not.toBeNull();
+
+  api.get.mockImplementation(path => Promise.resolve({ data: path === "/prodotti" ? [product] : [] }));
+  await act(async () => container.querySelector('[data-testid="carico-load-error"] button').click());
+  expect(container.querySelector('[data-testid="carico-load-error"]')).toBeNull();
+});
+
+test("non sostituisce una bozza senza conferma e segnala gli errori Auto-Order", async () => {
+  await act(async () => container.querySelector('[data-testid="carico-add-empty"]').click());
+  const confirmSpy = jest.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  const button = container.querySelector('[data-testid="carico-import-ao"]');
+  await act(async () => button.click());
+  expect(api.get).not.toHaveBeenCalledWith("/auto-order");
+  api.get.mockImplementation(path => path === "/auto-order" ? Promise.reject(new Error("unavailable")) : Promise.resolve({ data: [] }));
+  await act(async () => button.click());
+  expect(container.querySelectorAll('[data-testid^="carico-row-"]')).not.toHaveLength(0);
+  expect(toast.error).toHaveBeenCalledWith("Impossibile caricare la proposta Auto-Order");
   confirmSpy.mockRestore();
 });

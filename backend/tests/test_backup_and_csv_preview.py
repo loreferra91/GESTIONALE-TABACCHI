@@ -1,13 +1,18 @@
 import asyncio
 import hashlib
+import io
+import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, UploadFile
+from fastapi import Request
+from fastapi.responses import Response
 from mongomock_motor import AsyncMongoMockClient
 
 from backend import server
+from backend import backup_router as backup_module
 
 
 class _Cursor:
@@ -394,6 +399,108 @@ def test_restore_lock_rejects_concurrent_restore(monkeypatch):
 
     error = asyncio.run(scenario())
     assert error.status_code == 409
+
+
+def test_restore_waits_for_admitted_write_and_blocks_new_writes(monkeypatch):
+    database = AsyncMongoMockClient()["restore_write_gate"]
+    monkeypatch.setattr(server, "db", database)
+
+    async def scenario():
+        restore_entered = asyncio.Event()
+        finish_restore = asyncio.Event()
+
+        async def restore():
+            async with server._restore_lock():
+                restore_entered.set()
+                await finish_restore.wait()
+
+        async with server.backup["mutation_gate"]():
+            task = asyncio.create_task(restore())
+            await asyncio.sleep(0.05)
+            assert not restore_entered.is_set()
+        await asyncio.wait_for(restore_entered.wait(), 2)
+        with pytest.raises(HTTPException) as caught:
+            async with server.backup["mutation_gate"]():
+                pass
+        assert caught.value.status_code == 503
+        finish_restore.set()
+        await task
+        async with server.backup["mutation_gate"]():
+            pass
+
+    asyncio.run(scenario())
+
+
+def test_restore_middleware_blocks_mutation_but_allows_restore(monkeypatch):
+    database = AsyncMongoMockClient()["restore_http_gate"]
+    monkeypatch.setattr(server, "db", database)
+    monkeypatch.setenv("ENVIRONMENT", "production")
+
+    async def scenario():
+        async def call_next(_request):
+            return Response(status_code=204)
+
+        async with server._restore_lock():
+            mutation = Request({"type": "http", "method": "POST", "path": "/api/prodotti"})
+            blocked = await server.pause_mutations_during_restore(mutation, call_next)
+            assert blocked.status_code == 503
+            restore = Request({"type": "http", "method": "POST", "path": "/api/backup/restore-file"})
+            allowed = await server.pause_mutations_during_restore(restore, call_next)
+            assert allowed.status_code == 204
+
+    asyncio.run(scenario())
+
+
+def test_official_restore_file_accepts_more_than_old_twenty_mib_limit(monkeypatch):
+    database = AsyncMongoMockClient()["restore_large_file"]
+    monkeypatch.setattr(server, "db", database)
+    payload = {
+        "format": server.BACKUP_FILE_FORMAT,
+        "version": server.BACKUP_FILE_VERSION,
+        "collections": {name: [] for name in server.BACKUP_COLLECTIONS},
+    }
+    raw = json.dumps(payload).encode() + b" " * (20 * 1024 * 1024)
+
+    async def scenario():
+        file = UploadFile(file=io.BytesIO(raw), filename="backup.json")
+        return await server.backup_restore_file(file)
+
+    result = asyncio.run(scenario())
+    assert result["ok"] is True
+
+
+def test_export_refuses_file_larger_than_import_limit(monkeypatch):
+    database = AsyncMongoMockClient()["backup_export_cap"]
+    monkeypatch.setattr(server, "db", database)
+    monkeypatch.setattr(backup_module, "MAX_BACKUP_FILE_BYTES", 512)
+
+    async def scenario():
+        await database.prodotti.insert_one({"id": "p1", "codice": "P1", "descrizione": "A" * 1024})
+        snapshot = await server.create_backup_snapshot("Backup limitato")
+        with pytest.raises(HTTPException) as caught:
+            await server.backup_download(snapshot["id"])
+        return caught.value
+
+    error = asyncio.run(scenario())
+    assert error.status_code == 413
+
+
+def test_restore_recovers_expired_write_lease(monkeypatch):
+    database = AsyncMongoMockClient()["expired_write_lease"]
+    monkeypatch.setattr(server, "db", database)
+
+    async def scenario():
+        await database.operation_locks.insert_one({
+            "_id": backup_module.BACKUP_WRITE_GATE_ID,
+            "writers": {"interrupted_worker": "2000-01-01T00:00:00+00:00"},
+            "restoring": False,
+        })
+        async with server._restore_lock():
+            gate = await database.operation_locks.find_one({"_id": backup_module.BACKUP_WRITE_GATE_ID})
+            assert gate["restoring"] is True
+            assert gate["writers"] == {}
+
+    asyncio.run(scenario())
 
 
 def test_restore_uses_selected_backup_even_when_pre_restore_prunes_it(monkeypatch):
