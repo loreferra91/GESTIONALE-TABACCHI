@@ -118,6 +118,7 @@ def create_csv_vending_sales_router(
             **parsed["stock"],
             "importabile": parsed["stock"]["importabile"] and not parsed["errori"],
             "conferma_giacenza_token": physical_count_override_token(parsed, content, pagamento),
+            "errori_giacenza_conferma": physical_count_override_shortages(parsed),
             "contabilita_csv": accounting_summary,
             "vendite": parsed["righe"],
         }
