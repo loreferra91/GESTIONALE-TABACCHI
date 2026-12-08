@@ -6,9 +6,9 @@ from datetime import date, timedelta
 from typing import Any, Iterable
 
 try:
-    from ..auto_order_planning import commercial_day
+    from ..auto_order_planning import commercial_day, exact_sale_quantity
 except ImportError:  # direct ASGI module import from backend/
-    from auto_order_planning import commercial_day
+    from auto_order_planning import commercial_day, exact_sale_quantity
 
 
 class NativeSalesAccumulator:
@@ -67,9 +67,8 @@ class NativeSalesAccumulator:
                 )
                 return
             self.seen[identity] = fingerprint
-        try:
-            quantity = int(doc.get("quantita") or 0)
-        except (ValueError, TypeError):
+        quantity = exact_sale_quantity(doc.get("quantita"))
+        if quantity is None:
             info["issues"].add("QUANTITA_NON_VALIDA")
             return
         if quantity < 0:

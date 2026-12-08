@@ -170,6 +170,22 @@ righe selezionate durante il salvataggio; la transazione Mongo è usata quando
 disponibile. La chiave idempotente con contenuto diverso dà 409; un batch
 `PROCESSING` non è mai restituito come completato. In ambiente locale senza
 transazioni, la compensazione elimina solo testata/righe possedute dal batch.
+Un gate Mongo (`operation_locks._id = auto-order-supplier-write-gate`) serializza
+la conferma, il cambio di stato/data della fornitura, il carico collegato,
+l'annullamento del carico e la riconciliazione legacy. Il gate viene acquisito
+prima di ricalcolare la proposta, così una fornitura non può cambiare fra il
+calcolo e il salvataggio. Dopo cinque secondi di attesa un'altra operazione
+riceve 409 e può essere ritentata.
+
+Se il processo termina mentre detiene il gate, il documento resta presente e
+le operazioni sulle forniture continuano a ricevere 409. Il recupero richiede
+un intervento amministrativo: fermare tutti i processi che scrivono su quel
+database, verificare che non ci siano conferme o carichi in corso e che i batch
+`PROCESSING` siano stati riconciliati, annotare `token` e `created_at` del
+documento, poi rimuovere **solo** il documento con quell'`_id` e quel `token`.
+Riavviare gli scrittori e ripetere l'operazione dall'interfaccia. Non impostare
+una scadenza automatica al gate: potrebbe permettere a due processi ancora
+attivi di scrivere contemporaneamente.
 
 La qualità della proposta dipende dai dati nativi e dalle anomalie delle
 forniture. La presenza, assenza, data o stato di un import Excel non cambia la

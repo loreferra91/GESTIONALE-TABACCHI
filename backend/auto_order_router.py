@@ -6,7 +6,9 @@ import logging
 import math
 import re
 import uuid
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
+from functools import wraps
 from typing import Any, Callable, Dict, List, Optional
 
 from fastapi import APIRouter, Header, HTTPException
@@ -21,6 +23,7 @@ try:
     from .forecasting.demand_models import NativeSalesAccumulator
     from .forecasting.legacy_vending import LegacyVendingReconciler
     from .inventory_ledger import reconcile_location
+    from .parameters_router import validate_parameter_set
 except ImportError:  # pragma: no cover
     from auto_order_planning import ROME, commercial_day, is_orderable_product, pending_by_code, projected_shortage, reconcile_sales, rounded_order_quantity
     from auto_order_3_service import compare_policies
@@ -28,6 +31,7 @@ except ImportError:  # pragma: no cover
     from forecasting.demand_models import NativeSalesAccumulator
     from forecasting.legacy_vending import LegacyVendingReconciler
     from inventory_ledger import reconcile_location
+    from parameters_router import validate_parameter_set
 
 
 class AutoOrderRigaIn(BaseModel):
@@ -64,6 +68,30 @@ class RiconciliaCaricoIn(BaseModel):
 class ScortaMinimaNegozioIn(BaseModel):
     minimo: int = Field(ge=0, le=100000)
     version: int = Field(ge=0)
+
+
+SUPPLY_GATE_ID = "auto-order-supplier-write-gate"
+
+
+@asynccontextmanager
+async def supplier_write_gate(db):
+    """Cross-process gate. An orphan stays locked rather than allowing split-brain writes."""
+    token = str(uuid.uuid4())
+    for attempt in range(50):
+        try:
+            await db.operation_locks.insert_one({
+                "_id": SUPPLY_GATE_ID, "token": token,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            })
+            break
+        except DuplicateKeyError:
+            if attempt == 49:
+                raise HTTPException(409, "Un'altra operazione sulle forniture è in corso")
+            await asyncio.sleep(0.1)
+    try:
+        yield
+    finally:
+        await db.operation_locks.delete_one({"_id": SUPPLY_GATE_ID, "token": token})
 
 
 def relevant_auto_order_params(params: Dict[str, Any]) -> Dict[str, Any]:
@@ -133,6 +161,13 @@ def create_auto_order_router(
     csv_vending_compatibility_key: Callable[[Dict[str, Any]], str],
 ) -> Dict[str, Any]:
     router = APIRouter()
+
+    def guard_supply(operation):
+        @wraps(operation)
+        async def guarded(*args, **kwargs):
+            async with supplier_write_gate(get_database()):
+                return await operation(*args, **kwargs)
+        return guarded
 
     @router.patch("/auto-order/prodotti/{codice}/scorta-minima")
     async def update_scorta_minima(codice: str, body: ScortaMinimaNegozioIn):
@@ -228,6 +263,7 @@ def create_auto_order_router(
         return {"carichi": await compatible_receipts(batch_key)}
 
     @router.post("/auto-order/forniture/{batch_key}/chiudi-con-carico/{receipt_id}")
+    @guard_supply
     async def chiudi_con_carico(batch_key: str, receipt_id: str, body: RiconciliaCaricoIn):
         db = get_database()
         candidates = await compatible_receipts(batch_key)
@@ -292,6 +328,7 @@ def create_auto_order_router(
                 "ordine": batch_key, "mancanti": candidate["mancanti"], "extra": candidate["extra"]}
 
     @router.patch("/auto-order/forniture/{batch_key}")
+    @guard_supply
     async def update_fornitura(batch_key: str, body: FornituraUpdateIn):
         db = get_database()
         batch = await db.ordini_fornitore.find_one({"batch_key": batch_key}, {"_id": 0})
@@ -332,7 +369,11 @@ def create_auto_order_router(
     @router.get("/auto-order")
     async def auto_order():
         db = get_database()
-        params = await get_params()
+        try:
+            params = await get_params()
+            validate_parameter_set(params, auto_order_only=True)
+        except ValueError as exc:
+            raise HTTPException(422, f"Parametri Auto-Order non validi: {exc}") from exc
         finestra_breve = max(3, min(30, int(param_value(params, "AUTO_ORDER_FINESTRA_BREVE_GG", 10))))
         finestra_lunga = max(
             finestra_breve,
@@ -340,9 +381,12 @@ def create_auto_order_router(
         )
         peso_breve = max(0.0, min(1.0, float(param_value(params, "AUTO_ORDER_PESO_BREVE", 0.70))))
         peso_lungo = 1.0 - peso_breve
+        reference_day = datetime.now(ROME).date()
+        before_tomorrow = (reference_day + timedelta(days=1)).isoformat()
+        valid_iso_date = {"$regex": r"^\d{4}-\d{2}-\d{2}", "$lt": before_tomorrow}
         latest_app, latest_csv = await asyncio.gather(
-            db.vendite.find_one({"sorgente": {"$ne": "CSV_VENDING"}, "data": {"$regex": r"^\d{4}-\d{2}-\d{2}"}}, {"_id": 0, "data": 1}, sort=[("data", -1)]),
-            db.vendite.find_one({"sorgente": "CSV_VENDING", "data": {"$regex": r"^\d{4}-\d{2}-\d{2}"}}, {"_id": 0, "data": 1}, sort=[("data", -1)]),
+            db.vendite.find_one({"sorgente": {"$ne": "CSV_VENDING"}, "data": valid_iso_date}, {"_id": 0, "data": 1}, sort=[("data", -1)]),
+            db.vendite.find_one({"sorgente": "CSV_VENDING", "data": valid_iso_date}, {"_id": 0, "data": 1}, sort=[("data", -1)]),
         )
 
         def parsed_date(document: Optional[Dict[str, Any]]) -> Optional[datetime]:
@@ -355,8 +399,6 @@ def create_auto_order_router(
                 return datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
             except ValueError:
                 return None
-
-        reference_day = datetime.now(ROME).date()
 
         def sales_pipeline(days: int) -> List[Dict[str, Any]]:
             first_day = reference_day - timedelta(days=days - 1)
@@ -379,7 +421,8 @@ def create_auto_order_router(
             ]}},
             {"$group": {"_id": {"codice": "$codice", "day": "$data",
                                  "canale": "$canale", "sorgente": "$sorgente"},
-                         "tot": {"$sum": "$quantita"}}},
+                         "tot": {"$sum": "$quantita"},
+                         "raw_quantities": {"$push": "$quantita"}}},
         ]
         storico_pipeline = [
             {
@@ -397,6 +440,7 @@ def create_auto_order_router(
             vendite_app_lunga,
             storico_ordini,
             vending_totals,
+            negative_vending_rows,
             app_daily,
         ) = await asyncio.gather(
             db.prodotti.find({}, {"_id": 0}).to_list(None),
@@ -404,14 +448,27 @@ def create_auto_order_router(
             db.vendite.aggregate(pipeline_lunga).to_list(None),
             db.storico_ordini.aggregate(storico_pipeline).to_list(None),
             vending_stock_by_code(),
+            db.vending.find({"giacenza": {"$lt": 0}}, {"_id": 0, "codice": 1, "giacenza": 1}).to_list(None)
+            if hasattr(db, "vending") else asyncio.sleep(0, result=[]),
             db.vendite.aggregate(daily_pipeline).to_list(None),
         )
         apply_vending_stock(prodotti, vending_totals)
+        negative_vending_by_code = {}
+        for column in negative_vending_rows:
+            code = str(column.get("codice") or "").strip()
+            if code:
+                negative_vending_by_code[code] = min(
+                    int(column["giacenza"]), negative_vending_by_code.get(code, 0),
+                )
 
         # The daily pipeline also includes native records with Italian dates.
         # Use them for freshness and watermarks as well as demand totals.
-        latest_by_source = {"app": (commercial_day(parsed_date(latest_app)), (latest_app or {}).get("data")),
-                            "csv": (commercial_day(parsed_date(latest_csv)), (latest_csv or {}).get("data"))}
+        def eligible_watermark(document):
+            day = commercial_day(parsed_date(document))
+            return (day, document.get("data")) if day is not None and day <= reference_day else (None, None)
+
+        latest_by_source = {"app": eligible_watermark(latest_app),
+                            "csv": eligible_watermark(latest_csv)}
         for sale in app_daily:
             key = sale.get("_id") or {}
             if not isinstance(key, dict):
@@ -501,7 +558,8 @@ def create_auto_order_router(
             scorta_minima_negozio = max(0, int(prodotto.get("scorta_minima_negozio_auto_order", 0) or 0))
             magazzino_reale_lordo = giac_negozio
             magazzino_reale = max(0, magazzino_reale_lordo)
-            anomalia_stock = giac_negozio < 0
+            negative_vending = negative_vending_by_code.get(str(codice).strip())
+            anomalia_stock = giac_negozio < 0 or negative_vending is not None
 
             sales = reconciled.get(codice)
             if sales:
@@ -574,7 +632,11 @@ def create_auto_order_router(
             qta = 0
             if anomalia_stock:
                 stato = "ANOMALIA"
-                motivo = f"STOCK NEGOZIO FISICO NEGATIVO ({giac_negozio}) · VERIFICARE IMPORT/MOVIMENTI"
+                motivo = (
+                    f"STOCK NEGOZIO FISICO NEGATIVO ({giac_negozio}) · VERIFICARE IMPORT/MOVIMENTI"
+                    if giac_negozio < 0 else
+                    f"STOCK VENDING FISICO NEGATIVO ({negative_vending}) · VERIFICARE COLONNE/MOVIMENTI"
+                )
             elif supply_anomalies:
                 stato = "ANOMALIA"
                 motivo = "ORDINE FORNITORE CON QUANTITÀ INCOERENTI · VERIFICARE RICEZIONI"
@@ -709,7 +771,9 @@ def create_auto_order_router(
         riepilogo_stati = {"ORDINA ORA": len(proposte)}
         for row in esclusi:
             riepilogo_stati[row["stato"]] = riepilogo_stati.get(row["stato"], 0) + 1
-        n_anomalie_stock = sum(1 for row in [*proposte, *esclusi] if row["giacenza_negozio"] < 0)
+        n_anomalie_stock = sum(1 for row in [*proposte, *esclusi] if row["anomalia"] and (
+            row["giacenza_negozio"] < 0 or row["codice"] in negative_vending_by_code
+        ))
         n_anomalie_forniture = sum(1 for row in [*proposte, *esclusi] if row["anomalie_forniture"])
         watermarks = {
             "ultima_vendita_nativa": latest_by_source["app"][1],
@@ -920,6 +984,7 @@ def create_auto_order_router(
         return auto_order_selected_rows(ao, requested)
 
     @router.post("/auto-order/conferma")
+    @guard_supply
     async def conferma_auto_order(
         body: Optional[AutoOrderConfermaIn] = None,
         idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
@@ -1169,6 +1234,8 @@ def create_auto_order_router(
             batch = await db.ordini_fornitore.find_one({"batch_key": batch_key}, {"_id": 0})
             if not batch or batch.get("status", "COMPLETED") != "COMPLETED":
                 raise HTTPException(409, "Ordine confermato non trovato o incompleto")
+            if batch.get("stato") == "ANNULLATO":
+                raise HTTPException(409, "Ordine annullato: esportazione non disponibile")
             lines = await db.ordini_fornitore_righe.find({"batch_key": batch_key}, {"_id": 0}).sort("riga", 1).to_list(None)
             if len(lines) != int(batch.get("ordinati", -1)):
                 raise HTTPException(409, "Righe ordine fornitore incomplete")
@@ -1208,7 +1275,7 @@ def create_auto_order_router(
         categoria_filtro = (categoria or "").strip()[:120]
         categoria_safe = xml_escape(categoria_filtro)
 
-        ao = await get_auto_order()
+        ao = await get_auto_order() if not batch_key else None
         righe, exported_batch = await export_rows(ao, selezione, snapshot_key, batch_key, policy_version, policy_snapshot_key)
         order_day = commercial_day(exported_batch.get("data")) if exported_batch else None
         order_day = order_day or datetime.now(ROME).date()
@@ -1321,9 +1388,13 @@ def create_auto_order_router(
                 peso_lungo=float(footer_value("peso_lungo", 0.30)) * 100,
                 breve=int(footer_value("finestra_breve_gg", 10)),
                 lungo=int(footer_value("finestra_lunga_gg", 30)),
-                riferimento=datetime.fromisoformat((exported_batch or {}).get("data_riferimento_domanda") or ao["data_riferimento_domanda"]).strftime("%d/%m/%Y"),
-                copertura=int((order_params or (ao.get("parametri") or {})).get("giorni_copertura_min" if order_params else "GIORNI_COPERTURA_MIN") or 7),
-                target=int((order_params or (ao.get("parametri") or {})).get("giorni_copertura_target" if order_params else "GIORNI_COPERTURA_TARGET") or 14),
+                riferimento=datetime.fromisoformat(
+                    (exported_batch or {}).get("data_riferimento_domanda")
+                    or (ao or {}).get("data_riferimento_domanda")
+                    or order_day.isoformat()
+                ).strftime("%d/%m/%Y"),
+                copertura=int((order_params or ((ao or {}).get("parametri") or {})).get("giorni_copertura_min" if order_params else "GIORNI_COPERTURA_MIN") or 7),
+                target=int((order_params or ((ao or {}).get("parametri") or {})).get("giorni_copertura_target" if order_params else "GIORNI_COPERTURA_TARGET") or 14),
                 fattore=float(footer_value("fattore_sicurezza", 1.15)),
                 riferimento_ordine=xml_escape((exported_batch or {}).get("batch_key") or "bozza"),
             )
@@ -1371,7 +1442,7 @@ def create_auto_order_router(
 
         categoria_filtro = (categoria or "").strip()[:120]
 
-        ao = await get_auto_order()
+        ao = await get_auto_order() if not batch_key else None
         righe, exported_batch = await export_rows(ao, selezione, snapshot_key, batch_key, policy_version, policy_snapshot_key)
         fornitore_testo = ((exported_batch or {}).get("fornitore") or fornitore or "Fornitore").strip()[:120] or "Fornitore"
         order_day = commercial_day(exported_batch.get("data")) if exported_batch else None
@@ -1453,7 +1524,7 @@ def create_auto_order_router(
         metadata.append(["origine", "AUTO-ORDER"])
         metadata.append(["stato", "CONFERMATO" if exported_batch else "BOZZA"])
         metadata.append(["policy_version", (exported_batch or {}).get("policy_version", policy_version)])
-        metadata.append(["snapshot_key", excel_text((exported_batch or {}).get("snapshot_key") or ao.get("snapshot_key"))])
+        metadata.append(["snapshot_key", excel_text((exported_batch or {}).get("snapshot_key") or (ao or {}).get("snapshot_key"))])
         metadata.append(["batch_key", excel_text((exported_batch or {}).get("batch_key") or "")])
         metadata.append(["data_generazione_utc", datetime.now(timezone.utc).isoformat()])
 

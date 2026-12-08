@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import uuid
+from functools import wraps
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
@@ -12,9 +13,11 @@ from pymongo import UpdateOne
 from pymongo.errors import DuplicateKeyError
 
 try:
+    from .auto_order_router import supplier_write_gate
     from .money import NonNegativeMoney
     from .inventory_ledger import append_movement, remove_movement
 except ImportError:  # pragma: no cover - direct module execution compatibility
+    from auto_order_router import supplier_write_gate
     from money import NonNegativeMoney
     from inventory_ledger import append_movement, remove_movement
 
@@ -221,6 +224,23 @@ def create_orders_router(
     read_capped,
 ):
     router = APIRouter()
+
+    def guard_linked_receipt(operation):
+        @wraps(operation)
+        async def guarded(*args, **kwargs):
+            body = kwargs.get("body") or (args[0] if args else None)
+            if not getattr(body, "supplier_order_batch_key", None):
+                return await operation(*args, **kwargs)
+            async with supplier_write_gate(get_database()):
+                return await operation(*args, **kwargs)
+        return guarded
+
+    def guard_supplier_undo(operation):
+        @wraps(operation)
+        async def guarded(*args, **kwargs):
+            async with supplier_write_gate(get_database()):
+                return await operation(*args, **kwargs)
+        return guarded
 
     def smart_state(applicable: bool, confirmed: bool = False) -> str:
         return "CONFERMATO" if confirmed else "DA_INSERIRE" if applicable else "NON_APPLICABILE"
@@ -736,6 +756,7 @@ def create_orders_router(
         return result
 
     @router.post("/ordini/bulk")
+    @guard_linked_receipt
     async def bulk_carico(body: BulkOrdineIn, request: Request = None):
         """Receive merchandise once and update stock and purchase counters."""
         database = get_database()
@@ -1080,6 +1101,7 @@ def create_orders_router(
             raise HTTPException(409, "Questo carico è già stato inviato")
 
     @router.post("/ordini/bulk/{batch_id}/annulla")
+    @guard_supplier_undo
     async def annulla_bulk_carico(batch_id: str, request: Request = None):
         """Annulla un'intera ricezione finché i carichi Smart Venue sono pendenti.
 

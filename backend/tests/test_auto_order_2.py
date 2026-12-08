@@ -17,7 +17,7 @@ os.environ.setdefault("DB_NAME", "gestionale_test")
 from backend import server
 from backend.auto_order_planning import commercial_day, is_orderable_product, pending_by_code, projected_shortage, reconcile_sales, rounded_order_quantity
 from backend.auto_order_migrations import AUTO_ORDER_2_SCHEMA_ID, migrate_auto_order_2_schema
-from backend.auto_order_router import RiconciliaCaricoIn, ScortaMinimaNegozioIn
+from backend.auto_order_router import FornituraUpdateIn, RiconciliaCaricoIn, ScortaMinimaNegozioIn
 from backend.orders_router import parse_auto_order_excel
 
 
@@ -641,6 +641,84 @@ def test_confirmed_excel_uses_saved_quantities_and_imports_reference(isolated_da
     preview = parse_auto_order_excel(exported.content)
     assert preview["supplier_order_batch_key"] == "confirmed-batch"
     assert preview["righe"][0]["quantita"] == 20
+
+
+def test_saved_exports_do_not_recalculate_and_reject_cancelled_order(isolated_database, monkeypatch):
+    db = isolated_database
+
+    async def unavailable_proposal():
+        raise RuntimeError("Live proposal unavailable")
+
+    monkeypatch.setattr(server, "auto_order", unavailable_proposal)
+
+    async def seed():
+        for key, state in (("saved", "CONFERMATO"), ("cancelled", "ANNULLATO")):
+            await db.ordini_fornitore.insert_one({
+                "id": key, "batch_key": key, "snapshot_key": "historic",
+                "stato": state, "status": "COMPLETED", "ordinati": 1,
+                "parametri_ordine": {"peso_breve": 0.7},
+            })
+            await db.ordini_fornitore_righe.insert_one({
+                "id": f"{key}-line", "batch_key": key, "riga": 1,
+                "codice": "P", "descrizione": "P", "categoria": "ACCESSORI",
+                "quantita": 10, "prezzo": 5, "totale": 50,
+            })
+
+    asyncio.run(seed())
+    client = TestClient(server.app)
+    for extension in ("excel", "pdf"):
+        assert client.get(f"/api/auto-order/{extension}", params={"batch_key": "saved"}).status_code == 200
+        cancelled = client.get(f"/api/auto-order/{extension}", params={"batch_key": "cancelled"})
+        assert cancelled.status_code == 409
+
+
+def test_supplier_patch_waits_for_confirmation_calculation(isolated_database, monkeypatch):
+    db = isolated_database
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def proposal():
+        entered.set()
+        await resume.wait()
+        return {
+            "snapshot_key": "before-patch", "data_quality": "DATI_AFFIDABILI",
+            "data_riferimento_domanda": "2026-11-09", "righe": [{
+                "codice": "P", "descrizione": "P", "categoria": "ACCESSORI",
+                "lotto_ordine": 1, "qta_da_ordinare": 2, "prezzo": 5,
+                "totale": 10, "anomalia": False,
+            }], "esclusi": [],
+        }
+
+    monkeypatch.setattr(server, "auto_order", proposal)
+
+    async def scenario():
+        await db.ordini_fornitore.insert_one({
+            "id": "pending", "batch_key": "pending", "stato": "CONFERMATO",
+            "status": "COMPLETED", "version": 0,
+        })
+        confirm = asyncio.create_task(server.conferma_auto_order(
+            server.AutoOrderConfermaIn(snapshot_key="before-patch", idempotency_key="new-order",
+                                         righe=[server.AutoOrderRigaIn(codice="P", quantita=2)]),
+        ))
+        await entered.wait()
+        patch = asyncio.create_task(server.auto_order_module["update_fornitura"](
+            "pending", FornituraUpdateIn(version=0, stato="INVIATO"),
+        ))
+        await asyncio.sleep(0.15)
+        assert not patch.done()
+        resume.set()
+        confirmed = await confirm
+        updated = await patch
+        assert confirmed["status"] == "COMPLETED"
+        assert updated["stato"] == "INVIATO"
+        with pytest.raises(HTTPException) as stale:
+            await server.auto_order_module["update_fornitura"](
+                "pending", FornituraUpdateIn(version=0, stato="ANNULLATO"),
+            )
+        assert stale.value.status_code == 409
+        assert await db.operation_locks.count_documents({"_id": "auto-order-supplier-write-gate"}) == 0
+
+    asyncio.run(scenario())
 
 
 def test_legacy_import_state_does_not_change_native_demand(isolated_database):

@@ -12,8 +12,10 @@ from pymongo.errors import BulkWriteError
 
 try:
     from .legacy_excel_import import require_legacy_excel_import
+    from .parameters_router import AUTO_ORDER_PARAMETERS, validate_parameter_set, validate_parameter_value
 except ImportError:  # pragma: no cover
     from legacy_excel_import import require_legacy_excel_import
+    from parameters_router import AUTO_ORDER_PARAMETERS, validate_parameter_set, validate_parameter_value
 
 
 ELECTRONIC_INHALATION_CATEGORY = "PRODOTTI DA INALAZIONE SENZA COMBUSTIONE ELETTRONICA"
@@ -386,8 +388,13 @@ def create_excel_import_router(
         operations = []
         skipped = errors = 0
         database = get_database()
-        existing = {row["nome"] async for row in database.parametri.find({}, {"_id": 0, "nome": 1})}
+        existing = {
+            row["nome"]: row.get("valore")
+            async for row in database.parametri.find({}, {"_id": 0, "nome": 1, "valore": 1})
+        }
+        proposed = {}
         for row in worksheet.iter_rows(min_row=2, values_only=True):
+            name = None
             try:
                 name = row[0]
                 if not name:
@@ -396,13 +403,24 @@ def create_excel_import_router(
                 value = row[1]
                 if value is None:
                     continue
-                normalized_value = float(str(value).replace(",", "."))
+                normalized_value = validate_parameter_value(name, str(value).replace(",", "."))
                 if name in existing:
-                    operations.append(UpdateOne({"nome": name}, {"$set": {"valore": normalized_value}}))
+                    proposed[name] = normalized_value
                 else:
                     skipped += 1
-            except Exception:
+            except Exception as exc:
+                if name in AUTO_ORDER_PARAMETERS:
+                    raise HTTPException(422, f"PARAMETRI: {name} non valido ({exc}); import annullato") from exc
                 errors += 1
+        if any(name in AUTO_ORDER_PARAMETERS for name in proposed):
+            try:
+                validate_parameter_set({**existing, **proposed}, auto_order_only=True)
+            except ValueError as exc:
+                raise HTTPException(422, f"PARAMETRI: {exc}; import annullato") from exc
+        operations = [
+            UpdateOne({"nome": name}, {"$set": {"valore": value}})
+            for name, value in proposed.items()
+        ]
         result = await bulk_upsert(database.parametri, operations)
         result["saltati"] = skipped
         result["errori"] += errors

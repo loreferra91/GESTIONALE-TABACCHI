@@ -1,4 +1,6 @@
 """Parameter routes, bounds validation, and parameter lookup helpers."""
+import math
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
@@ -48,6 +50,70 @@ PARAM_BOUNDS = {
 }
 
 
+INTEGER_PARAMETERS = {
+    "GIORNI_COPERTURA_MIN", "GIORNI_COPERTURA_TARGET",
+    "AUTO_ORDER_FINESTRA_GG", "AUTO_ORDER_FINESTRA_BREVE_GG",
+    "AUTO_ORDER_FINESTRA_LUNGA_GG", "AUTO_ORDER_LEAD_TIME_GG",
+    "AUTO_ORDER_REVIEW_PERIOD_GG", "AUTO_ORDER_MAX_ETA_IMPORT_GG",
+    "SCORTA_MINIMA_NEGOZIO_VENDING",
+} | {name for name in PARAM_BOUNDS if name.startswith("LOTTO_")}
+
+FLAG_PARAMETERS = {
+    "AUTO_ORDER_3_1_ENABLED", "AUTO_ORDER_WEEKLY_FRIDAY", "AUTO_ORDER_ML_ENABLED",
+}
+AUTO_ORDER_PARAMETERS = {
+    name for name in PARAM_BOUNDS
+    if name.startswith("AUTO_ORDER_") or name.startswith("LOTTO_")
+} | {"GIORNI_COPERTURA_MIN", "GIORNI_COPERTURA_TARGET", "SCORTA_MINIMA_NEGOZIO_VENDING"}
+AUTO_ORDER_PARAMETERS |= {"FAST_VENDUTO30_MIN", "SLOW_VENDUTO30_MAX"}
+
+# These are the defaults consumed by auto_order() when a document is absent.
+AUTO_ORDER_PAIR_DEFAULTS = {
+    "GIORNI_COPERTURA_MIN": 7.0,
+    "GIORNI_COPERTURA_TARGET": 14.0,
+    "AUTO_ORDER_FINESTRA_BREVE_GG": 10.0,
+    "AUTO_ORDER_FINESTRA_LUNGA_GG": 30.0,
+}
+
+
+def validate_parameter_value(name: str, value: float) -> float:
+    """Validate one stored/API/import value without silently rounding it."""
+    try:
+        value = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} deve essere un numero finito") from exc
+    if not math.isfinite(value):
+        raise ValueError(f"{name} deve essere un numero finito")
+    bounds = PARAM_BOUNDS.get(name)
+    if bounds is not None:
+        lower, upper, message = bounds
+        if not lower <= value < upper:
+            raise ValueError(f"{name} fuori range consentito ({message}). Ricevuto: {value}")
+    if name in INTEGER_PARAMETERS and not value.is_integer():
+        raise ValueError(f"{name} deve essere un numero intero")
+    if name == "AUTO_ORDER_PESO_BREVE" and value > 1:
+        raise ValueError("AUTO_ORDER_PESO_BREVE deve essere tra 0 e 1")
+    if name in FLAG_PARAMETERS and value not in (0, 1):
+        raise ValueError(f"{name} deve essere 0 oppure 1")
+    return value
+
+
+def validate_parameter_set(params: dict, *, auto_order_only: bool = False) -> dict:
+    """Validate a proposed configuration or a persisted Auto-Order snapshot."""
+    checked = {}
+    for name, value in params.items():
+        if not auto_order_only or name in AUTO_ORDER_PARAMETERS:
+            checked[name] = validate_parameter_value(name, value)
+    effective = {**(AUTO_ORDER_PAIR_DEFAULTS if auto_order_only else {}), **checked}
+    for lower_name, upper_name in (
+        ("GIORNI_COPERTURA_MIN", "GIORNI_COPERTURA_TARGET"),
+        ("AUTO_ORDER_FINESTRA_BREVE_GG", "AUTO_ORDER_FINESTRA_LUNGA_GG"),
+    ):
+        if lower_name in effective and upper_name in effective and effective[lower_name] > effective[upper_name]:
+            raise ValueError(f"{upper_name} deve essere almeno {lower_name}")
+    return checked
+
+
 def create_parameters_router(
     *,
     get_database,
@@ -61,7 +127,17 @@ def create_parameters_router(
 
     async def get_params():
         docs = await get_database().parametri.find({}, {"_id": 0}).to_list(1000)
-        return {document["nome"]: float(document["valore"]) for document in docs}
+        params = {}
+        for document in docs:
+            name = document["nome"]
+            try:
+                params[name] = float(document["valore"])
+            except (TypeError, ValueError, OverflowError) as exc:
+                if name in AUTO_ORDER_PARAMETERS:
+                    raise ValueError(f"{name} deve essere un numero finito") from exc
+                # Other consumers keep their existing fallback when unrelated
+                # legacy data cannot be interpreted as a numeric parameter.
+        return params
 
     @router.get("/parametri")
     async def list_parametri():
@@ -80,22 +156,14 @@ def create_parameters_router(
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
-        bounds = PARAM_BOUNDS.get(nome)
-        if bounds is not None:
-            lower, upper, message = bounds
-            if not (lower <= value < upper):
-                raise HTTPException(
-                    422,
-                    f"{nome} fuori range consentito ({message}). Ricevuto: {value}",
-                )
-        if nome == "SCORTA_MINIMA_NEGOZIO_VENDING" and not float(body.valore).is_integer():
-            raise HTTPException(422, "SCORTA_MINIMA_NEGOZIO_VENDING deve essere un numero intero")
-        if nome in {"AUTO_ORDER_3_1_ENABLED", "AUTO_ORDER_WEEKLY_FRIDAY", "AUTO_ORDER_ML_ENABLED"} and value not in (0, 1):
-            raise HTTPException(422, f"{nome} deve essere 0 oppure 1")
-        if nome in {"GIORNI_COPERTURA_TARGET", "AUTO_ORDER_LEAD_TIME_GG", "AUTO_ORDER_REVIEW_PERIOD_GG", "AUTO_ORDER_MAX_ETA_IMPORT_GG"} and not float(body.valore).is_integer():
-            raise HTTPException(422, f"{nome} deve essere un numero intero di giorni")
-
         database = get_database()
+        try:
+            value = validate_parameter_value(nome, value)
+            if nome in AUTO_ORDER_PARAMETERS:
+                current = await get_params()
+                validate_parameter_set({**current, nome: value}, auto_order_only=True)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         previous = await database.parametri.find_one(
             {"nome": nome}, {"_id": 0, "valore": 1}
         )

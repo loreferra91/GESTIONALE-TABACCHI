@@ -369,6 +369,7 @@ class FakeCollection:
 
 
 def isolated_db(monkeypatch):
+    mongo_stub = AsyncMongoMockClient()["stock_correction_test"]
     database = SimpleNamespace(
         smart_venue=FakeCollection(),
         smart_venue_hidden=FakeCollection(),
@@ -381,7 +382,8 @@ def isolated_db(monkeypatch):
         ricezioni_merce=FakeCollection(),
         rettifiche_inventario=FakeCollection(),
         audit_events=FakeCollection(),
-        inventory_movements=AsyncMongoMockClient()["stock_correction_test"].inventory_movements,
+        inventory_movements=mongo_stub.inventory_movements,
+        operation_locks=mongo_stub.operation_locks,
     )
     monkeypatch.setattr(server, "db", database)
     async def fake_backup(*_args, **_kwargs):

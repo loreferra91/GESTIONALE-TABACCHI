@@ -16,6 +16,10 @@ export function useSortSearch(rows, { initial = null, dir = "asc", searchFields 
     if (sortKey === key) setSortDir(d => d === "asc" ? "desc" : "asc");
     else { setSortKey(key); setSortDir("asc"); }
   };
+  const setSort = (key, direction = "asc") => {
+    setSortKey(key);
+    setSortDir(direction);
+  };
 
   const processed = useMemo(() => {
     let out = rows || [];
@@ -47,7 +51,7 @@ export function useSortSearch(rows, { initial = null, dir = "asc", searchFields 
     return out;
   }, [rows, sortKey, sortDir, query, searchFields]);
 
-  return { rows: processed, sortKey, sortDir, toggle, query, setQuery };
+  return { rows: processed, sortKey, sortDir, toggle, setSort, query, setQuery };
 }
 
 /** Header cliccabile con freccia direzione */
@@ -56,19 +60,14 @@ export function Th({ children, sortKey, currentKey, dir, onClick, className = ""
   const alignCls = { left: "text-left", right: "text-right", center: "text-center" }[align];
   return (
     <th
-      onClick={() => onClick(sortKey)}
-      className={`cursor-pointer select-none hover:bg-slate-100 ${alignCls} ${className}`}
+      aria-sort={active ? dir === "asc" ? "ascending" : "descending" : "none"}
+      className={`${alignCls} ${className}`}
       data-testid={`th-${sortKey}`}
-      title="Clicca per ordinare"
     >
-      <span className={`inline-flex items-center gap-1 ${align === "right" ? "flex-row-reverse" : ""}`}>
-        {children}
-        {active ? (
-          dir === "asc" ? <CaretUp size={12} weight="bold" /> : <CaretDown size={12} weight="bold" />
-        ) : (
-          <span className="text-slate-300 text-[10px]">↕</span>
-        )}
-      </span>
+      <button type="button" onClick={() => onClick(sortKey)} title="Ordina" className={`inline-flex w-full items-center gap-1 rounded-sm hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-slate-900 ${align === "right" ? "flex-row-reverse" : ""}`}>
+        <span>{children}</span>
+        {active ? (dir === "asc" ? <CaretUp size={12} weight="bold" /> : <CaretDown size={12} weight="bold" />) : <span aria-hidden="true" className="text-slate-300 text-[10px]">↕</span>}
+      </button>
     </th>
   );
 }
