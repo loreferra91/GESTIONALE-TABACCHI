@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
 
 os.environ.setdefault("MONGO_URL", "mongodb://127.0.0.1:27017")
 os.environ.setdefault("DB_NAME", "gestionale_test")
@@ -17,6 +18,24 @@ class FakeCursor:
 
     async def to_list(self, _length):
         return self.documents
+
+
+class FakeOperationLocks:
+    def __init__(self):
+        self.docs = {}
+
+    async def insert_one(self, document):
+        key = document["_id"]
+        if key in self.docs:
+            raise DuplicateKeyError("duplicate lock")
+        self.docs[key] = dict(document)
+
+    async def delete_one(self, query):
+        key = query["_id"]
+        if self.docs.get(key, {}).get("token") == query.get("token"):
+            self.docs.pop(key)
+            return SimpleNamespace(deleted_count=1)
+        return SimpleNamespace(deleted_count=0)
 
 
 class FakeProducts:
@@ -334,7 +353,8 @@ def test_confirmation_idempotency_and_no_stock_increment(monkeypatch):
     rows = FakeRowsCollection()
     products = FakeProducts([])
     monkeypatch.setattr(server, "auto_order", fake_ao_two_rows)
-    monkeypatch.setattr(server, "db", SimpleNamespace(ordini_fornitore=batches, ordini_fornitore_righe=rows, prodotti=products))
+    monkeypatch.setattr(server, "db", SimpleNamespace(ordini_fornitore=batches, ordini_fornitore_righe=rows, prodotti=products,
+                                                       operation_locks=FakeOperationLocks()))
 
     first = asyncio.run(server.conferma_auto_order(server.AutoOrderConfermaIn(idempotency_key="key-1")))
     second = asyncio.run(server.conferma_auto_order(server.AutoOrderConfermaIn(idempotency_key="key-1")))
@@ -350,7 +370,9 @@ def test_partial_confirmation_failure_rolls_back(monkeypatch):
     batches = FakeBatchCollection()
     rows = FakeRowsCollection(fail_on=2)
     monkeypatch.setattr(server, "auto_order", fake_ao_two_rows)
-    monkeypatch.setattr(server, "db", SimpleNamespace(ordini_fornitore=batches, ordini_fornitore_righe=rows, prodotti=FakeProducts([])))
+    locks = FakeOperationLocks()
+    monkeypatch.setattr(server, "db", SimpleNamespace(ordini_fornitore=batches, ordini_fornitore_righe=rows, prodotti=FakeProducts([]),
+                                                       operation_locks=locks))
 
     with pytest.raises(HTTPException):
         asyncio.run(server.conferma_auto_order(server.AutoOrderConfermaIn(idempotency_key="key-rollback")))
@@ -360,6 +382,7 @@ def test_partial_confirmation_failure_rolls_back(monkeypatch):
     assert len(batches.deleted) == 1
     assert batches.deleted[0]["status"] == "PROCESSING"
     assert rows.deleted
+    assert locks.docs == {}
 
 
 def test_confirmation_uses_custom_quantities_and_allows_safe_excluded_rows(monkeypatch):
@@ -370,6 +393,7 @@ def test_confirmation_uses_custom_quantities_and_allows_safe_excluded_rows(monke
         ordini_fornitore=batches,
         ordini_fornitore_righe=rows,
         prodotti=FakeProducts([]),
+        operation_locks=FakeOperationLocks(),
     ))
 
     body = server.AutoOrderConfermaIn(snapshot_key="snapshot-1", righe=[
@@ -393,6 +417,7 @@ def test_confirmation_rejects_anomalous_manual_row(monkeypatch, code):
         ordini_fornitore=FakeBatchCollection(),
         ordini_fornitore_righe=FakeRowsCollection(),
         prodotti=FakeProducts([]),
+        operation_locks=FakeOperationLocks(),
     ))
 
     with pytest.raises(HTTPException) as exc:
@@ -410,6 +435,7 @@ def test_confirmation_response_is_not_mutated_by_mongo_insert(monkeypatch):
         ordini_fornitore=batches,
         ordini_fornitore_righe=FakeRowsCollection(),
         prodotti=FakeProducts([]),
+        operation_locks=FakeOperationLocks(),
     ))
 
     result = asyncio.run(server.conferma_auto_order(server.AutoOrderConfermaIn(snapshot_key="snapshot-1",

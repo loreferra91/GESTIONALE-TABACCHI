@@ -7,6 +7,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 import math
 import re
+from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
 ROME = ZoneInfo("Europe/Rome")
@@ -40,9 +41,23 @@ def commercial_day(value):
     return None
 
 
+def exact_sale_quantity(value):
+    """Return an exact integer sale quantity, or None for malformed data."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    if not number.is_finite() or number != number.to_integral_value():
+        return None
+    return int(number)
+
+
 def reconcile_sales(native_rows, reference_day, short_days, long_days):
     """Count only persisted native sales, retaining channel and source evidence."""
     daily = defaultdict(lambda: defaultdict(lambda: defaultdict(int)))
+    invalid_by_code = defaultdict(set)
     for row in native_rows:
         key = row.get("_id") or {}
         if not isinstance(key, dict):
@@ -53,12 +68,27 @@ def reconcile_sales(native_rows, reference_day, short_days, long_days):
             continue
         channel = str(key.get("canale") or "").upper()
         source = "CSV_VENDING" if str(key.get("sorgente") or "").upper() == "CSV_VENDING" else "VENDITE"
-        daily[code][day][(channel, source)] += int(row.get("tot") or 0)
+        raw_quantities = row.get("raw_quantities")
+        invalid_raw = raw_quantities is not None and any(
+            exact_sale_quantity(raw) is None for raw in raw_quantities
+        )
+        quantity = exact_sale_quantity(row.get("tot"))
+        if quantity is None or invalid_raw:
+            invalid_by_code[code].add("QUANTITA_NON_VALIDA")
+            daily[code][day]
+            continue
+        if quantity < 0 or (raw_quantities is not None and any(
+            exact_sale_quantity(raw) < 0 for raw in raw_quantities
+        )):
+            invalid_by_code[code].add("VENDITE_NEGATIVE_O_RETTIFICHE")
+            daily[code][day]
+            continue
+        daily[code][day][(channel, source)] += quantity
     result = {}
     for code, days in daily.items():
         short = long = shop = vending = shop_short = vending_short = 0
         unknown_channel = False
-        sources, anomalies = set(), set()
+        sources, anomalies = set(), set(invalid_by_code[code])
         for day, feeds in days.items():
             if ("VENDING", "VENDITE") in feeds and ("VENDING", "CSV_VENDING") in feeds:
                 anomalies.add("VENDING_APP_CSV_POTENZIALMENTE_SOVRAPPOSTE")

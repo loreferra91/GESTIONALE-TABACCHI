@@ -85,7 +85,7 @@ export default function AutoOrder() {
   const dataRiferimento = data?.data_riferimento_domanda
     ? new Date(`${data.data_riferimento_domanda}T00:00:00`).toLocaleDateString("it-IT")
     : null;
-  const { rows: righe, sortKey, sortDir, toggle, query, setQuery } = useSortSearch(righeCategoria, {
+  const { rows: righe, sortKey, sortDir, toggle, setSort, query, setQuery } = useSortSearch(righeCategoria, {
     initial: "totale", dir: "desc",
     searchFields: ["codice", "descrizione", "categoria", "stato", "motivo"],
   });
@@ -126,9 +126,9 @@ export default function AutoOrder() {
     setSavedConfirmationKey("");
   };
 
-  const load = useCallback(async (refresh = false) => {
+  const load = useCallback(async (refresh = false, notifyError = true) => {
     if (refresh && JSON.stringify(draftRowsRef.current.map(row => [row.codice, row.qta_da_ordinare])) !== originalDraftRef.current) {
-      if (!window.confirm("La bozza contiene modifiche non salvate. Ricalcolare e sostituire la bozza?")) return;
+      if (!window.confirm("La bozza contiene modifiche non salvate. Ricalcolare e sostituire la bozza?")) return false;
     }
     setLoading(true);
     setError("");
@@ -164,13 +164,15 @@ export default function AutoOrder() {
       setSavedBatchKey("");
       setSavedConfirmationKey("");
       setSupplierChanged(false);
+      return true;
     } catch (err) {
       const timedOut = err.code === "ECONNABORTED";
       const message = timedOut
         ? "Il calcolo sta richiedendo troppo tempo. Riprova tra qualche secondo."
         : apiErrorMessage(err, "Impossibile calcolare gli ordini. Controlla la connessione e riprova.");
       setError(message);
-      toast.error(message);
+      if (notifyError) toast.error(message);
+      return false;
     } finally {
       setLoading(false);
     }
@@ -193,20 +195,15 @@ export default function AutoOrder() {
     setCoverageSaving(true);
     try {
       await api.put("/parametri/GIORNI_COPERTURA_TARGET", { valore: days });
-      await load();
-      toast.success("Periodo di copertura aggiornato. Proposte ricalcolate.");
+      const recalculated = await load(false, false);
+      if (recalculated) toast.success("Periodo di copertura aggiornato. Proposte ricalcolate.");
+      else toast.error("Periodo di copertura salvato, ma il ricalcolo non è riuscito. Riprova.");
     } catch (err) {
       toast.error(apiErrorMessage(err, "Impossibile salvare il periodo di copertura."));
     } finally {
       setCoverageSaving(false);
     }
   };
-  useLayoutEffect(() => {
-    if (scrollPositionRef.current === null) return;
-    if (window.scrollY !== scrollPositionRef.current) window.scrollTo(0, scrollPositionRef.current);
-    scrollPositionRef.current = null;
-  }, [draftRows]);
-
   const conferma = async () => {
     setConfirming(true);
     try {
@@ -237,10 +234,12 @@ export default function AutoOrder() {
     try {
       const payload = { version: batch.version || 0 };
       if (state) payload.stato = state;
-      const delivery = deliveryDrafts[batch.batch_key] ?? batch.data_consegna_prevista;
+      const draft = deliveryDrafts[batch.batch_key];
+      const delivery = draft?.version === payload.version ? draft.date : batch.data_consegna_prevista;
       if (delivery && !state) payload.data_consegna_prevista = delivery;
       const response = await api.patch(`/auto-order/forniture/${encodeURIComponent(batch.batch_key)}`, payload);
       setPendingOrders(rows => state === "ANNULLATO" ? rows.filter(row => row.batch_key !== batch.batch_key) : rows.map(row => row.batch_key === batch.batch_key ? { ...response.data, righe: row.righe } : row));
+      setDeliveryDrafts(current => { const next = { ...current }; delete next[batch.batch_key]; return next; });
       setSupplierChanged(true);
       toast.success("Fornitura aggiornata. Ricalcola Auto-Order prima di confermare.");
     } catch (err) {
@@ -276,7 +275,9 @@ export default function AutoOrder() {
 
   const downloadOrder = (format) => {
     const label = format === "excel" ? "Excel" : "PDF";
-    const fornitore = window.prompt(`Nome fornitore per il file ${label}:`, "Fornitore") || "Fornitore";
+    const enteredSupplier = window.prompt(`Nome fornitore per il file ${label}:`, "Fornitore");
+    if (enteredSupplier === null) return;
+    const fornitore = enteredSupplier.trim() || "Fornitore";
     const params = new URLSearchParams({ fornitore });
     if (savedBatchKey && savedConfirmationKey === confirmationKey) {
       params.set("batch_key", savedBatchKey);
@@ -404,13 +405,13 @@ export default function AutoOrder() {
 
       <div className="flex flex-wrap gap-3 mb-4">
         <button data-testid="ao-refresh" onClick={() => load(true)} disabled={loading} className="border border-slate-300 bg-white text-slate-900 rounded-md px-4 py-2 text-sm hover:bg-slate-50 transition-colors disabled:opacity-40">{loading ? "Calcolo…" : "Ricalcola"}</button>
-        <button data-testid="ao-pdf" onClick={() => downloadOrder("pdf")} disabled={!ordiniCategoria.length || invalidRows.length > 0 || (excessRows.length > 0 && !savedCurrentBatch) || supplierChanged} className="border border-slate-900 bg-white text-slate-900 rounded-md px-4 py-2 text-sm hover:bg-slate-50 transition-colors disabled:opacity-40">
+        <button data-testid="ao-pdf" onClick={() => downloadOrder("pdf")} disabled={!ordiniCategoria.length || invalidRows.length > 0 || (excessRows.length > 0 && !savedCurrentBatch) || supplierChanged || Boolean(error)} className="border border-slate-900 bg-white text-slate-900 rounded-md px-4 py-2 text-sm hover:bg-slate-50 transition-colors disabled:opacity-40">
           Esporta PDF fornitore
         </button>
-        <button data-testid="ao-excel" onClick={() => downloadOrder("excel")} disabled={!ordiniCategoria.length || invalidRows.length > 0 || (excessRows.length > 0 && !savedCurrentBatch) || supplierChanged} className="border border-slate-900 bg-white text-slate-900 rounded-md px-4 py-2 text-sm hover:bg-slate-50 transition-colors disabled:opacity-40">
+        <button data-testid="ao-excel" onClick={() => downloadOrder("excel")} disabled={!ordiniCategoria.length || invalidRows.length > 0 || (excessRows.length > 0 && !savedCurrentBatch) || supplierChanged || Boolean(error)} className="border border-slate-900 bg-white text-slate-900 rounded-md px-4 py-2 text-sm hover:bg-slate-50 transition-colors disabled:opacity-40">
           Esporta Excel fornitore
         </button>
-        <button data-testid="ao-conferma" onClick={() => { setAcknowledgeExcess(false); setConfirmOpen(true); }} disabled={!allRighe.length || confirming || alreadyConfirmed || supplierChanged || invalidRows.length > 0 || data?.data_quality === "DATI_INCOERENTI" || (orderPolicy === "AUTO_ORDER_3_1" && (!comparison?.operational_ready || !comparison?.policy_snapshot_key))} title={alreadyConfirmed ? "Proposta gia confermata" : invalidRows.length ? "Correggi le quantità e i lotti" : supplierChanged ? "Ricalcola dopo la modifica dei dati" : ""} className="bg-slate-900 text-white rounded-md px-4 py-2 text-sm hover:bg-slate-800 transition-colors disabled:opacity-40">
+        <button data-testid="ao-conferma" onClick={() => { setAcknowledgeExcess(false); setAcknowledgePartial(false); setPartialReason(""); setConfirmOpen(true); }} disabled={!allRighe.length || confirming || alreadyConfirmed || supplierChanged || Boolean(error) || invalidRows.length > 0 || data?.data_quality === "DATI_INCOERENTI" || (orderPolicy === "AUTO_ORDER_3_1" && (!comparison?.operational_ready || !comparison?.policy_snapshot_key))} title={alreadyConfirmed ? "Proposta gia confermata" : invalidRows.length ? "Correggi le quantità e i lotti" : supplierChanged ? "Ricalcola dopo la modifica dei dati" : ""} className="bg-slate-900 text-white rounded-md px-4 py-2 text-sm hover:bg-slate-800 transition-colors disabled:opacity-40">
           {confirming ? "Salvataggio..." : alreadyConfirmed ? "Ordine fornitore salvato" : "Salva ordine fornitore"}
         </button>
         <button data-testid="ao-toggle-excluded" onClick={() => setMostraEsclusi(v => !v)} className="border border-slate-300 bg-white text-slate-900 rounded-md px-4 py-2 text-sm hover:bg-slate-50 transition-colors">
@@ -450,8 +451,8 @@ export default function AutoOrder() {
         <div className="space-y-3">
           {pendingOrders.map(batch => <div key={batch.batch_key} className="grid gap-2 rounded border border-slate-200 p-3 text-sm md:grid-cols-[minmax(0,1fr)_auto_auto_auto] md:items-center">
             <div className="min-w-0"><div className="font-mono text-xs break-all">{batch.batch_key}</div><div className="text-slate-500">{batch.stato} · {(batch.righe || []).reduce((sum, row) => sum + Math.max(0, Number(row.quantita_ordinata ?? row.quantita ?? 0) - Number(row.quantita_ricevuta || 0)), 0)} pezzi residui</div></div>
-            <label className="text-xs text-slate-600">Arrivo previsto (futuro) <input type="date" aria-label={`Arrivo previsto ${batch.batch_key}`} value={deliveryDrafts[batch.batch_key] ?? batch.data_consegna_prevista ?? ""} onChange={event => setDeliveryDrafts(current => ({ ...current, [batch.batch_key]: event.target.value }))} className="ml-2 rounded border px-2 py-1 text-sm" /></label>
-            <button type="button" onClick={() => updateSupply(batch)} disabled={!deliveryDrafts[batch.batch_key]} className="rounded border border-slate-300 px-3 py-2 disabled:opacity-40">Salva previsione</button>
+            <label className="text-xs text-slate-600">Arrivo previsto (futuro) <input type="date" aria-label={`Arrivo previsto ${batch.batch_key}`} value={(deliveryDrafts[batch.batch_key]?.version === (batch.version || 0) ? deliveryDrafts[batch.batch_key].date : batch.data_consegna_prevista) ?? ""} onChange={event => setDeliveryDrafts(current => ({ ...current, [batch.batch_key]: { version: batch.version || 0, date: event.target.value } }))} className="ml-2 rounded border px-2 py-1 text-sm" /></label>
+            <button type="button" onClick={() => updateSupply(batch)} disabled={deliveryDrafts[batch.batch_key]?.version !== (batch.version || 0) || !deliveryDrafts[batch.batch_key]?.date} className="rounded border border-slate-300 px-3 py-2 disabled:opacity-40">Salva previsione</button>
             {batch.stato === "CONFERMATO" || batch.stato === "CREATO" ? <button type="button" onClick={() => updateSupply(batch, "INVIATO")} className="rounded bg-slate-900 px-3 py-2 text-white">Segna inviato</button> : <span />}
             <div className="flex flex-wrap gap-2 md:col-span-4">
               <button type="button" onClick={() => findExistingReceipts(batch)} className="rounded border border-slate-300 px-3 py-2">Merce già arrivata? Cerca carico</button>
@@ -616,6 +617,20 @@ export default function AutoOrder() {
 
       <div className="flex flex-col sm:flex-row sm:items-end gap-3 mb-4">
         <SearchBar data-testid="ao-search" value={query} onChange={setQuery} placeholder="Cerca codice, articolo, tipo o motivo…" className="flex-1 max-w-md" />
+        <div className="ao-mobile-sort">
+          <label htmlFor="ao-sort-field">Ordina per</label>
+          <select id="ao-sort-field" data-testid="ao-sort-field" value={sortKey || ""} onChange={event => setSort(event.target.value)} className="rounded border border-slate-300 bg-white px-2 py-2 text-sm">
+            <option value="totale">Valore listino</option>
+            <option value="descrizione">Articolo</option>
+            <option value="magazzino_reale_lordo">Scorta</option>
+            <option value="venduto_lungo">Vendite recenti</option>
+            <option value="copertura_gg">Copertura</option>
+            <option value="quantita_in_arrivo">In arrivo</option>
+            <option value="qta_da_ordinare">Da ordinare</option>
+            <option value="stato">Esito</option>
+          </select>
+          <button type="button" data-testid="ao-sort-direction" aria-label={`Ordine ${sortDir === "asc" ? "crescente" : "decrescente"}; inverti direzione`} onClick={() => setSort(sortKey, sortDir === "asc" ? "desc" : "asc")} className="rounded border border-slate-300 bg-white px-3 py-2 text-sm">{sortDir === "asc" ? "↑" : "↓"}</button>
+        </div>
         <span className="text-sm text-slate-500 self-center">{righe.length} risultati</span>
       </div>
 

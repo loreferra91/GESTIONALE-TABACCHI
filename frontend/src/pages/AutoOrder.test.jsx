@@ -17,6 +17,7 @@ jest.mock("sonner", () => ({
 
 import AutoOrder from "./AutoOrder";
 import { api } from "../lib/api";
+import { toast } from "sonner";
 
 const excludedProduct = {
   codice: "AMMS100",
@@ -142,6 +143,41 @@ test("spiega il periodo dopo la consegna e lo salva prima del ricalcolo", async 
   await act(async () => container.querySelector('[data-testid="ao-save-coverage"]').click());
   expect(api.put).toHaveBeenCalledWith("/parametri/GIORNI_COPERTURA_TARGET", { valore: 21 });
   expect(api.get.mock.calls.filter(([url]) => url === "/auto-order").length).toBe(2);
+});
+
+test("non annuncia proposte ricalcolate quando il periodo è salvato ma il calcolo fallisce", async () => {
+  api.get.mockImplementation(url => url === "/auto-order"
+    ? Promise.reject(new Error("unavailable")) : Promise.resolve({ data: [] }));
+  await write(container.querySelector('[data-testid="ao-coverage-days"]'), "21");
+  await act(async () => container.querySelector('[data-testid="ao-save-coverage"]').click());
+  expect(api.put).toHaveBeenCalledWith("/parametri/GIORNI_COPERTURA_TARGET", { valore: 21 });
+  expect(toast.success).not.toHaveBeenCalledWith(expect.stringContaining("Proposte ricalcolate"));
+  expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("salvato, ma il ricalcolo"));
+  expect(container.querySelector('[data-testid="ao-conferma"]').disabled).toBe(true);
+  expect(container.querySelector('[data-testid="ao-pdf"]').disabled).toBe(true);
+});
+
+test("scarta la data di consegna locale quando cambia la versione della fornitura", async () => {
+  let batch = { batch_key: "order-key", stato: "CREATO", version: 1,
+    data_consegna_prevista: "2026-12-12", righe: [] };
+  api.get.mockImplementation(url => Promise.resolve({ data: url === "/auto-order" ? response
+    : url === "/auto-order/forniture" ? [batch] : null }));
+  await act(async () => container.querySelector('[data-testid="ao-refresh"]').click());
+  const date = container.querySelector('input[aria-label="Arrivo previsto order-key"]');
+  await write(date, "2026-12-14");
+  expect(date.value).toBe("2026-12-14");
+  batch = { ...batch, version: 2, data_consegna_prevista: "2026-12-16" };
+  await act(async () => container.querySelector('[data-testid="ao-refresh"]').click());
+  const updatedDate = container.querySelector('input[aria-label="Arrivo previsto order-key"]');
+  const save = [...container.querySelectorAll("button")].find(button => button.textContent === "Salva previsione");
+  expect(updatedDate.value).toBe("2026-12-16");
+  expect(save.disabled).toBe(true);
+  await write(updatedDate, "2026-12-18");
+  api.patch.mockResolvedValue({ data: { ...batch, version: 3, data_consegna_prevista: "2026-12-18" } });
+  await act(async () => save.click());
+  expect(api.patch).toHaveBeenCalledWith("/auto-order/forniture/order-key", {
+    version: 2, data_consegna_prevista: "2026-12-18",
+  });
 });
 
 test("mostra il confronto 3.0 in sola lettura senza sostituire la conferma 2.0", async () => {
@@ -306,6 +342,55 @@ test("le categorie escluse non entrano nella conferma e si possono ripristinare"
   }));
   await act(async () => category.click());
   expect(container.querySelector('[data-testid="ao-row-ALTRO1"]')).not.toBeNull();
+});
+
+test("richiede un nuovo consenso ai dati parziali dopo un nuovo snapshot", async () => {
+  let proposal = { ...response, data_quality: "DATI_PARZIALI" };
+  api.get.mockImplementation(url => Promise.resolve({ data: url === "/auto-order" ? proposal : [] }));
+  await act(async () => container.querySelector('[data-testid="ao-refresh"]').click());
+  await act(async () => container.querySelector('[data-testid="ao-conferma"]').click());
+  const consent = container.querySelector('.fixed input[type="checkbox"]');
+  await act(async () => consent.click());
+  await write(container.querySelector('[data-testid="ao-partial-reason"]'), "Fonti verificate manualmente");
+  expect(consent.checked).toBe(true);
+  await act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === "Annulla").click());
+  proposal = { ...proposal, snapshot_key: "snapshot-2" };
+  await act(async () => container.querySelector('[data-testid="ao-refresh"]').click());
+  await act(async () => container.querySelector('[data-testid="ao-conferma"]').click());
+  expect(container.querySelector('.fixed input[type="checkbox"]').checked).toBe(false);
+  expect(container.querySelector('[data-testid="ao-partial-reason"]').value).toBe("");
+  expect([...container.querySelectorAll("button")].find(button => button.textContent === "Crea ordine fornitore").disabled).toBe(true);
+});
+
+test("offre ordinamento mobile e intestazioni azionabili da tastiera", async () => {
+  api.get.mockImplementation(url => Promise.resolve({ data: url === "/auto-order"
+    ? { ...response, righe: [automaticProduct, otherCategoryProduct] } : [] }));
+  await act(async () => container.querySelector('[data-testid="ao-refresh"]').click());
+  const sortField = container.querySelector('[data-testid="ao-sort-field"]');
+  expect(sortField.tagName).toBe("SELECT");
+  const selectValue = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value").set;
+  await act(async () => {
+    selectValue.call(sortField, "descrizione");
+    sortField.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect([...container.querySelectorAll('tr[data-testid^="ao-row-"]')][0].dataset.testid).toBe("ao-row-ALTRO1");
+  await act(async () => container.querySelector('[data-testid="ao-sort-direction"]').click());
+  expect([...container.querySelectorAll('tr[data-testid^="ao-row-"]')][0].dataset.testid).toBe("ao-row-AUTO1");
+  const header = container.querySelector('[data-testid="th-descrizione"]');
+  const button = header.querySelector('button[type="button"]');
+  button.focus();
+  expect(document.activeElement).toBe(button);
+  await act(async () => button.click());
+  expect(header.getAttribute("aria-sort")).toBe("ascending");
+});
+
+test("annullare il nome fornitore interrompe l'export", async () => {
+  const prompt = jest.spyOn(window, "prompt").mockReturnValue(null);
+  const open = jest.spyOn(window, "open").mockImplementation(() => null);
+  await act(async () => container.querySelector('[data-testid="ao-pdf"]').click());
+  expect(open).not.toHaveBeenCalled();
+  open.mockRestore();
+  prompt.mockRestore();
 });
 
 test("un prodotto con giacenza positiva si aggiunge con la quantità scelta", async () => {
