@@ -1,4 +1,13 @@
-import { apiErrorMessage } from "./api";
+import { AxiosHeaders } from "axios";
+import { api, apiErrorMessage } from "./api";
+
+test("le scritture inviano l'intestazione richiesta dal controllo dell'origine", () => {
+  const interceptor = api.interceptors.request.handlers[0].fulfilled;
+  const write = interceptor({ method: "post", headers: new AxiosHeaders() });
+  const read = interceptor({ method: "get", headers: new AxiosHeaders() });
+  expect(write.headers.get("X-Gestionale-Client")).toBe("browser");
+  expect(read.headers.get("X-Gestionale-Client")).toBeUndefined();
+});
 
 describe("apiErrorMessage", () => {
   test("mostra il dettaglio strutturato degli errori bulk", () => {

@@ -4,6 +4,7 @@ Dependencies are callbacks on purpose: the application and tests replace the
 database and import services at runtime.
 """
 import asyncio
+import hashlib
 import io
 import re
 import uuid
@@ -40,6 +41,7 @@ class SmartVenueBarcodeIn(BaseModel):
 
 class SmartVenueBulkIn(BaseModel):
     testo: str
+    preview_sha256: Optional[str] = None
 
 class SmartVenueEntryIn(BaseModel):
     codice: str
@@ -377,10 +379,13 @@ def create_smart_venue_router(*, get_database, read_capped, create_backup_snapsh
     @router.post("/smart-venue/bulk/preview")
     async def preview_smart_venue_bulk(body: SmartVenueBulkIn):
         parsed = parse_bulk_text(body.testo); rows = await comparison(parsed["righe"])
-        return {**parsed, "righe": rows, "prodotti": len(rows), "totale_smart_venue": sum(r["smart_venue"] for r in rows), "differenze": sum(r["stato"] != "OK" for r in rows)}
+        return {**parsed, "righe": rows, "prodotti": len(rows), "totale_smart_venue": sum(r["smart_venue"] for r in rows), "differenze": sum(r["stato"] != "OK" for r in rows), "preview_sha256": hashlib.sha256(body.testo.encode("utf-8")).hexdigest()}
 
     @router.post("/smart-venue/bulk/import")
     async def import_smart_venue_bulk(body: SmartVenueBulkIn):
+        expected_preview = hashlib.sha256(body.testo.encode("utf-8")).hexdigest()
+        if body.preview_sha256 != expected_preview:
+            raise HTTPException(409, "Il testo è cambiato dopo l'anteprima: analizzalo nuovamente prima di salvare")
         db = get_database(); parsed = parse_bulk_text(body.testo)
         if parsed["errori"]: raise HTTPException(422, {"message": "Correggi gli errori prima di salvare", "errori": parsed["errori"]})
         if not parsed["righe"]: raise HTTPException(422, "Nessun prodotto valido")

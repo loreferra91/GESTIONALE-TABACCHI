@@ -5,5 +5,7 @@
   "output_dir": "/independent-mounted-backup/gestionale",
   "gpg_home": "/private/backup-public-keyring",
   "recipient": "REPLACE_WITH_VERIFIED_FULL_GPG_FINGERPRINT",
+  "keep_active": 7,
+  "keep_retired": 30,
   "allow_production": true
 }

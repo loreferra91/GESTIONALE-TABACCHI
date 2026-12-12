@@ -456,6 +456,23 @@ def test_same_origin_mutation_passes_csrf_check(monkeypatch):
     assert response.status_code in {404, 405}
 
 
+def test_unverifiable_mutation_is_rejected_outside_local_environment(monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("APP_USERNAME", "audit-user")
+    monkeypatch.setenv("APP_PASSWORD", "audit-password")
+    token = base64.b64encode(b"audit-user:audit-password").decode("ascii")
+    headers = {"Authorization": f"Basic {token}", "Host": "gestionale.example"}
+
+    rejected = client.post("/api/endpoint-inesistente", headers=headers)
+    admitted = client.post(
+        "/api/endpoint-inesistente",
+        headers={**headers, "X-Gestionale-Client": "browser"},
+    )
+
+    assert rejected.status_code == 403
+    assert admitted.status_code in {404, 405}
+
+
 def test_health_check_reports_database_failure(monkeypatch):
     monkeypatch.setattr(server, "_requires_secure_runtime", lambda: True)
     fake_client = SimpleNamespace(

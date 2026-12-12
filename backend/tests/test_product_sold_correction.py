@@ -10,6 +10,7 @@ os.environ.setdefault("MONGO_URL", "mongodb://127.0.0.1:27017")
 os.environ.setdefault("DB_NAME", "gestionale_test")
 
 import backend.server as server
+from backend.products_router import catalogue_token
 
 
 def request_with_operator():
@@ -171,6 +172,9 @@ def test_regular_product_update_preserves_both_sold_counters(monkeypatch):
             categoria="ACCESSORI",
             prezzo=1.20,
             giacenza_negozio=78,
+            versione=0,
+            giacenza_attesa=78,
+            catalogo_versione=catalogue_token(await database.prodotti.find_one({"id": "product-1"})),
         ))
         return await database.prodotti.find_one({"id": "product-1"}, {"_id": 0})
 
@@ -195,6 +199,9 @@ def test_product_code_change_rejects_assigned_vending_column(monkeypatch):
         with pytest.raises(HTTPException) as error:
             await server.update_prodotto("product-1", server.ProdottoIn(
                 codice="NEW", descrizione="Prodotto", giacenza_negozio=0,
+                versione=0,
+                giacenza_attesa=0,
+                catalogo_versione=catalogue_token(await database.prodotti.find_one({"id": "product-1"})),
             ))
         return error.value, await database.prodotti.find_one({"id": "product-1"})
 
@@ -212,6 +219,9 @@ def test_legacy_product_without_shop_stock_can_be_updated(monkeypatch):
         })
         await server.update_prodotto("legacy-product", server.ProdottoIn(
             codice="P1", descrizione="Updated", giacenza_negozio=0,
+            versione=0,
+            giacenza_attesa=0,
+            catalogo_versione=catalogue_token(await database.prodotti.find_one({"id": "legacy-product"})),
         ))
         return await database.prodotti.find_one({"id": "legacy-product"})
 

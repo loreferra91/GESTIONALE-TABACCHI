@@ -406,14 +406,18 @@ def _allowed_mutation_origins() -> set:
 
 @app.middleware("http")
 async def reject_cross_site_mutations(request: Request, call_next):
-    """Rifiuta richieste mutanti cross-site; i client senza Origin restano compatibili."""
+    """Require a verifiable browser origin or a non-form client header for writes."""
     if request.method in _SAFE_METHODS:
         return await call_next(request)
 
     origin = (request.headers.get("origin") or "").strip().rstrip("/")
     if not origin:
-        if (request.headers.get("sec-fetch-site") or "").strip().lower() == "cross-site":
+        fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+        if fetch_site == "cross-site":
             return PlainTextResponse("Origine non consentita", status_code=403)
+        if (_requires_secure_runtime() and fetch_site != "same-origin"
+                and request.headers.get("x-gestionale-client") != "browser"):
+            return PlainTextResponse("Origine della richiesta non verificabile", status_code=403)
         return await call_next(request)
 
     if origin in _allowed_mutation_origins():

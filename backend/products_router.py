@@ -1,6 +1,8 @@
 """Product catalogue routes and audited shop-sales corrections."""
 import asyncio
 from datetime import datetime, timezone
+import hashlib
+import json
 import uuid
 from typing import Any, Dict, Optional
 
@@ -28,6 +30,7 @@ class Prodotto(BaseModel):
     giacenza_negozio: int = 0
     giacenza_vending: int = 0
     colonna_vending: Optional[str] = None
+    versione: int = 0
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
@@ -42,6 +45,9 @@ class ProdottoIn(BaseModel):
     giacenza_negozio: int = Field(default=0, ge=0)
     giacenza_vending: int = Field(default=0, ge=0)
     colonna_vending: Optional[str] = None
+    versione: Optional[int] = Field(default=None, ge=0)
+    giacenza_attesa: Optional[int] = Field(default=None, ge=0)
+    catalogo_versione: Optional[str] = Field(default=None, min_length=64, max_length=64)
 
 
 class VendutiNegozioIn(BaseModel):
@@ -60,6 +66,15 @@ PRODUCT_CATEGORIES = {
     "PRODOTTI DA INALAZIONE SENZA COMBUSTIONE ELETTRONICA",
     "ACCESSORI",
 }
+
+
+CATALOGUE_FIELDS = ("codice", "descrizione", "categoria", "prezzo")
+
+
+def catalogue_token(document: Dict[str, Any]) -> str:
+    fields = {name: document.get(name) for name in CATALOGUE_FIELDS}
+    payload = json.dumps(fields, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def create_products_router(
@@ -102,6 +117,9 @@ def create_products_router(
             ).to_list(capped_limit),
             vending_stock_by_code(),
         )
+        for document in docs:
+            document.setdefault("versione", 0)
+            document["catalogo_versione"] = catalogue_token(document)
         return apply_vending_stock(docs, vending_totals)
 
     async def canonical_manual_product_payload(product: ProdottoIn) -> Dict[str, Any]:
@@ -125,6 +143,9 @@ def create_products_router(
     @router.post("/prodotti")
     async def create_prodotto(product: ProdottoIn):
         payload = await canonical_manual_product_payload(product)
+        payload.pop("versione", None)
+        payload.pop("giacenza_attesa", None)
+        payload.pop("catalogo_versione", None)
         # Vending stock changes exclusively through vending-column workflows.
         payload["giacenza_vending"] = 0
         database = get_database()
@@ -132,6 +153,7 @@ def create_products_router(
             raise HTTPException(409, f"Codice prodotto già presente: {payload['codice']}")
         document = Prodotto(**payload).model_dump()
         response = dict(document)
+        response["catalogo_versione"] = catalogue_token(document)
         await database.prodotti.insert_one(document)
         if int(document.get("giacenza_negozio") or 0) > 0:
             try:
@@ -145,10 +167,37 @@ def create_products_router(
                 raise
         return response
 
+    async def first_dependency(database, code, product_id, kwargs):
+        references = (
+            ("vending", {"codice": code}),
+            ("vendite", {"codice": code}),
+            ("vendite_storni", {"codice": code}),
+            ("db_storico_vend", {"codice": code}),
+            ("storico_ordini", {"codice": code}),
+            ("ordini_fornitore_righe", {"codice": code}),
+            ("ordini_fornitore", {"righe.codice": code}),
+            ("inventory_movements", {"code": code}),
+            ("rettifiche_inventario", {"codice": code}),
+            ("rettifiche_venduti", {"prodotto_id": product_id}),
+            ("smart_venue", {"codice": code}),
+            ("smart_venue_hidden", {"product_id": product_id}),
+            ("smart_venue_movimenti", {"codice": code}),
+        )
+        for name, query in references:
+            if await database[name].count_documents(query, limit=1, **kwargs):
+                return name
+        return None
+
     @router.put("/prodotti/{prod_id}")
     async def update_prodotto(prod_id: str, product: ProdottoIn):
+        if product.versione is None or product.giacenza_attesa is None or product.catalogo_versione is None:
+            raise HTTPException(409, "Stato atteso del prodotto mancante: ricarica e riprova")
         payload = await canonical_manual_product_payload(product)
         # Dedicated workflows own vending stock and sold counters.
+        payload.pop("versione", None)
+        payload.pop("giacenza_attesa", None)
+        payload.pop("catalogo_versione", None)
+        payload.pop("acquistati", None)
         payload.pop("giacenza_vending", None)
         payload.pop("venduti_negozio", None)
         payload.pop("venduti_vending", None)
@@ -159,22 +208,31 @@ def create_products_router(
         })
         if collision:
             raise HTTPException(409, f"Codice prodotto già presente: {payload['codice']}")
+
         async def persist(session):
             kwargs = session_kwargs(session)
             current = await database.prodotti.find_one({"id": prod_id}, {"_id": 0}, **kwargs)
             if not current:
                 raise HTTPException(404, "Prodotto non trovato")
+            if int(current.get("versione") or 0) != product.versione:
+                raise HTTPException(409, "Prodotto modificato nel frattempo: ricarica e riprova")
+            if catalogue_token(current) != product.catalogo_versione:
+                raise HTTPException(409, "Listino prodotto modificato nel frattempo: ricarica e riprova")
             before = int(current.get("giacenza_negozio") or 0)
+            if before != product.giacenza_attesa:
+                raise HTTPException(409, "Giacenza modificata nel frattempo: ricarica e riprova")
             after = int(payload.get("giacenza_negozio") or 0)
             if payload["codice"] != current["codice"]:
-                if before or after:
-                    raise HTTPException(409, "Per cambiare il codice di un prodotto con scorta, azzera prima la giacenza tramite rettifica inventario")
-                if await database.vending.count_documents({"codice": current["codice"]}, limit=1, **kwargs):
-                    raise HTTPException(409, "Per cambiare il codice, rimuovi prima le colonne vending associate al prodotto")
+                if any(int(current.get(field) or 0) for field in (
+                    "acquistati", "venduti_negozio", "venduti_vending", "giacenza_negozio", "giacenza_vending",
+                )) or after or await first_dependency(database, current["codice"], prod_id, kwargs):
+                    raise HTTPException(409, "Codice non modificabile dopo movimenti o riferimenti storici")
             delta = after - before
+            version_filter = current["versione"] if "versione" in current else {"$exists": False}
             result = await database.prodotti.update_one(
-                {"id": prod_id, "giacenza_negozio": current.get("giacenza_negozio")},
-                {"$set": payload}, **kwargs,
+                {"id": prod_id, "giacenza_negozio": current.get("giacenza_negozio"), "versione": version_filter,
+                 **{name: current.get(name) for name in CATALOGUE_FIELDS}},
+                {"$set": payload, "$inc": {"versione": 1}}, **kwargs,
             )
             if result.matched_count != 1:
                 raise HTTPException(409, "Prodotto modificato nel frattempo: ricarica e riprova")
@@ -188,11 +246,15 @@ def create_products_router(
                     )
             except Exception:
                 if session is None:
-                    await database.prodotti.update_one({"id": prod_id, "giacenza_negozio": after}, {"$set": current})
+                    await database.prodotti.update_one(
+                        {"id": prod_id, "giacenza_negozio": after, "versione": product.versione + 1},
+                        {"$set": {**current, "versione": product.versione}},
+                    )
                     await remove_movement(database, movement)
                 raise
         await run_transactionally(persist)
         document = await database.prodotti.find_one({"id": prod_id}, {"_id": 0})
+        document["catalogo_versione"] = catalogue_token(document)
         vending_totals = await vending_stock_by_code() or {}
         document["giacenza_vending"] = vending_totals.get(
             str(document.get("codice") or ""), 0
@@ -295,7 +357,27 @@ def create_products_router(
 
     @router.delete("/prodotti/{prod_id}")
     async def delete_prodotto(prod_id: str):
-        await get_database().prodotti.delete_one({"id": prod_id})
+        database = get_database()
+        async def persist(session):
+            kwargs = session_kwargs(session)
+            current = await database.prodotti.find_one({"id": prod_id}, {"_id": 0}, **kwargs)
+            if not current:
+                raise HTTPException(404, "Prodotto non trovato")
+            if any(int(current.get(field) or 0) for field in (
+                "acquistati", "venduti_negozio", "venduti_vending", "giacenza_negozio", "giacenza_vending",
+            )):
+                raise HTTPException(409, "Prodotto con scorte o movimenti: non può essere eliminato")
+            if await first_dependency(database, current["codice"], prod_id, kwargs):
+                raise HTTPException(409, "Prodotto con riferimenti storici: non può essere eliminato")
+            version_filter = current["versione"] if "versione" in current else {"$exists": False}
+            result = await database.prodotti.delete_one({
+                "id": prod_id, "codice": current["codice"],
+                "giacenza_negozio": current.get("giacenza_negozio"),
+                "versione": version_filter,
+            }, **kwargs)
+            if result.deleted_count != 1:
+                raise HTTPException(409, "Prodotto modificato nel frattempo: ricarica e riprova")
+        await run_transactionally(persist)
         return {"ok": True}
 
     return {

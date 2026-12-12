@@ -57,13 +57,22 @@ il flag da solo non costituisce autorizzazione al deploy.
 ```bash
 python3 scripts/backup_health.py \
   --directory /persistent/offsite/gestionale \
-  --max-age-hours 30 \
-  --verify-hash
+  --max-age-hours 30
 ```
 
 Codice di uscita `0` se il backup cifrato è presente, recente e hash
 corrispondente; `2` in caso contrario. La soglia è un esempio, non un
 RPO approvato. Integrare successivamente con un canale alert gestito.
+Il controllo SHA-256 è sempre obbligatorio; `--verify-hash` resta accettato
+solo per compatibilità con i comandi già predisposti.
+
+La retention è esplicita: aggiungere **entrambi** `--keep-active 7` e
+`--keep-retired 30` al comando di backup dopo aver approvato la politica.
+Il runner sposta le copie attive eccedenti in `retired/` e, solo dopo un nuovo
+backup riuscito, elimina le copie ritirate oltre il limite scelto. La logica
+considera solo gli archivi dal nome generato dal runner per lo stesso database.
+Senza questi flag non elimina né sposta gli archivi esistenti. Monitorare lo
+spazio libero del volume indipendente e verificare periodicamente un restore.
 
 ## 3. Restore drill (esclusivamente su DB isolato)
 
@@ -106,8 +115,8 @@ Non eseguire questo esempio verso produzione. Nessun restore produttivo
 - Il manifest non è una prova di restore riuscito.
 - Per una garanzia RPO/RTO, selezionare una strategia Atlas/PITR o una
   procedura coordinata, testarla e approvarne costi e retention.
-- La cancellazione automatica dei vecchi backup non è stata attivata;
-  la retention va progettata in modo da non perdere l'ultima copia sana.
+- La cancellazione automatica dei vecchi backup è disponibile solo con i due
+  flag di retention; la politica va approvata prima dell'attivazione.
 - I test automatizzati usano un flusso di **byte sintetici**: non dimostrano
   che un archivio MongoDB sia ripristinabile.
 

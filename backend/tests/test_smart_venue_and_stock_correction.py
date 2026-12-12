@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import os
 import re
 from types import SimpleNamespace
@@ -13,6 +14,32 @@ os.environ.setdefault("MONGO_URL", "mongodb://127.0.0.1:27017")
 os.environ.setdefault("DB_NAME", "gestionale_test")
 
 import backend.server as server
+
+
+def previewed_bulk(text):
+    return server.SmartVenueBulkIn(
+        testo=text,
+        preview_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+    )
+
+
+def test_smart_venue_import_requires_matching_preview(monkeypatch):
+    isolated_db(monkeypatch)
+    text = "111 - PRODOTTO - 2982 - Sigarette\t5.30\t2\t10.60"
+
+    async def scenario():
+        preview = await server.preview_smart_venue_bulk(server.SmartVenueBulkIn(testo=text))
+        with pytest.raises(HTTPException) as missing:
+            await server.import_smart_venue_bulk(server.SmartVenueBulkIn(testo=text))
+        with pytest.raises(HTTPException) as changed:
+            await server.import_smart_venue_bulk(server.SmartVenueBulkIn(
+                testo=text + "\n", preview_sha256=preview["preview_sha256"],
+            ))
+        return preview, missing.value, changed.value
+
+    preview, missing, changed = asyncio.run(scenario())
+    assert preview["preview_sha256"] == hashlib.sha256(text.encode("utf-8")).hexdigest()
+    assert missing.status_code == changed.status_code == 409
 
 
 def test_manual_order_cancellation_compensates_stock_purchase_and_smart_venue(monkeypatch):
@@ -140,7 +167,7 @@ def test_bulk_text_parser_keeps_errors_local_and_rejects_partial_save(monkeypatc
     monkeypatch.setattr(server, "create_backup_snapshot", unexpected_write)
     monkeypatch.setattr(server, "_bulk_upsert", unexpected_write)
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(server.import_smart_venue_bulk(server.SmartVenueBulkIn(testo=text)))
+        asyncio.run(server.import_smart_venue_bulk(previewed_bulk(text)))
     assert exc.value.status_code == 422
 
 
@@ -209,7 +236,7 @@ def test_smart_venue_save_uses_one_bulk_write(monkeypatch):
             "id": "evo", "codice": "AMMS21601",
             "descrizione": "EVO AMBER STICKS", "giacenza_negozio": 22,
         })
-        return await server.import_smart_venue_bulk(server.SmartVenueBulkIn(testo=(
+        return await server.import_smart_venue_bulk(previewed_bulk((
             "80824947 - EVO AMBER STICKS*20PZ (Conf. astuccio da 20 pezzi) - 20697 - Sigarette\n"
             "4.50\n22\n99.00\n"
             "99999999 - EVO AMBER STICKS - 21601 - Sigarette\n"
@@ -258,7 +285,7 @@ def test_smart_venue_control_save_preserves_manually_managed_barcodes(monkeypatc
             "barcodes": ["MANUALE-PRINCIPALE", "MANUALE-SECONDARIO"],
             "origine": "MANUALE",
         })
-        await server.import_smart_venue_bulk(server.SmartVenueBulkIn(testo=separator.join([
+        await server.import_smart_venue_bulk(previewed_bulk(separator.join([
             "BARCODE-DAL-CONTROLLO - BENSON BLUE - 02982 - Sigarette",
             "5.30", "5", "26.50",
         ])))

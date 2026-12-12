@@ -46,3 +46,24 @@ test("gestisce il minimo operativo in Prodotti e mostra la soglia calcolata", as
   jest.clearAllMocks();
   delete global.IS_REACT_ACT_ENVIRONMENT;
 });
+
+test("invia i token originali del prodotto e ricarica dopo un conflitto", async () => {
+  global.IS_REACT_ACT_ENVIRONMENT = true;
+  api.get.mockImplementation(url => Promise.resolve({ data: url === "/prodotti"
+    ? [{ id: "product-1", codice: "P1", descrizione: "Prodotto", categoria: "ACCESSORI", prezzo: 5, giacenza_negozio: 2, versione: 3, catalogo_versione: "expected-digest" }]
+    : { righe: [], esclusi: [] } }));
+  api.put.mockRejectedValue({ response: { status: 409 } });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => root.render(<Prodotti />));
+  await act(async () => container.querySelector('[data-testid="prod-edit-P1"]').click());
+  await act(async () => container.querySelector('[data-testid="prod-save-btn"]').click());
+  expect(api.put).toHaveBeenCalledWith("/prodotti/product-1", expect.objectContaining({ versione: 3, giacenza_attesa: 2, catalogo_versione: "expected-digest" }));
+  expect(api.get.mock.calls.filter(([url]) => url === "/prodotti")).toHaveLength(2);
+  expect(container.querySelector('[data-testid="prod-save-btn"]').textContent).toBe("Aggiungi");
+  await act(async () => root.unmount());
+  container.remove();
+  jest.clearAllMocks();
+  delete global.IS_REACT_ACT_ENVIRONMENT;
+});
