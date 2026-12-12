@@ -58,7 +58,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      OPENCLAW_STATE_DIR: ${{ runner.temp }}/gestionale-plugin-validation
+      OPENCLAW_STATE_DIR: /tmp/gestionale-plugin-validation
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
