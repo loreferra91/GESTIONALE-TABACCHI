@@ -36,6 +36,8 @@ export default function Vendite() {
   const [totals, setTotals] = useState({ importo: 0, pezzi: 0, righe: 0 });
   const bulkRequest = useRef(null);
   const bulkBusy = useRef(false);
+  const salesLoadId = useRef(0);
+  const [salesLoadError, setSalesLoadError] = useState("");
   const [giorno, setGiorno] = useState(new Date().toLocaleDateString("en-CA", { timeZone: "Europe/Rome" }));
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "Europe/Rome" });
   const [form, setForm] = useState({ data: today, codice: "", descrizione: "", quantita: 1, importo: 0, canale: "NEGOZIO", pagamento: "CONTANTI", colonna: "" });
@@ -85,14 +87,29 @@ export default function Vendite() {
   }, [loadProducts]);
 
   const load = useCallback(async () => {
-    const [r, t] = await Promise.all([
-      api.get("/vendite", { params: { giorno } }),
-      api.get("/vendite/totali", { params: { giorno } }),
-    ]);
-    setRows(r.data);
-    setTotals(t.data);
+    const requestId = ++salesLoadId.current;
+    setSalesLoadError("");
+    setRows([]);
+    setTotals({ importo: 0, pezzi: 0, righe: 0 });
+    try {
+      const [r, t] = await Promise.all([
+        api.get("/vendite", { params: { giorno } }),
+        api.get("/vendite/totali", { params: { giorno } }),
+      ]);
+      if (requestId !== salesLoadId.current) return false;
+      setRows(r.data);
+      setTotals(t.data);
+      return true;
+    } catch (error) {
+      if (requestId !== salesLoadId.current) return false;
+      setSalesLoadError(apiErrorMessage(error, "Impossibile caricare le vendite del giorno"));
+      return false;
+    }
   }, [giorno]);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    load();
+    return () => { salesLoadId.current += 1; };
+  }, [load]);
 
   const loadLastBulkImport = useCallback(async () => {
     try {
@@ -804,6 +821,8 @@ export default function Vendite() {
           <span className="font-heading font-black text-xl text-slate-900">{formatEur(tot)}</span>
         </div>
       </div>
+
+      {salesLoadError && <p role="alert" data-testid="vend-load-error" className="mb-4 rounded border border-red-300 bg-red-50 p-3 text-sm text-red-800">{salesLoadError}</p>}
 
       <Card className="overflow-hidden">
         <div className="overflow-x-auto">

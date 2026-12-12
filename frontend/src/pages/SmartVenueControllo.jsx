@@ -23,6 +23,8 @@ export default function SmartVenueControllo() {
   const [analyzing, setAnalyzing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState(null);
+  const [previewedText, setPreviewedText] = useState(null);
+  const [previewSha256, setPreviewSha256] = useState(null);
 
   useEffect(() => {
     api.get("/smart-venue")
@@ -60,10 +62,14 @@ export default function SmartVenueControllo() {
       return;
     }
     setAnalyzing(true);
+    setPreviewedText(null);
+    setPreviewSha256(null);
     try {
       const response = await api.post("/smart-venue/bulk/preview", { testo: text });
       setRows(response.data.righe || []);
       setErrors(response.data.errori || []);
+      setPreviewedText(text);
+      setPreviewSha256(response.data.preview_sha256 || null);
       setSavedAt(null);
       if (response.data.errori?.length) toast.warning("Anteprima creata con alcune righe da correggere");
       else toast.success("Controllo SmartVenue completato");
@@ -75,16 +81,18 @@ export default function SmartVenueControllo() {
   };
 
   const save = async () => {
-    if (!text.trim() || errors.length) {
+    if (!text.trim() || errors.length || previewedText !== text || !previewSha256) {
       toast.error(errors.length ? "Correggi gli errori prima di salvare" : "Analizza prima i dati");
       return;
     }
     setSaving(true);
     try {
-      const response = await api.post("/smart-venue/bulk/import", { testo: text });
+      const response = await api.post("/smart-venue/bulk/import", { testo: text, preview_sha256: previewSha256 });
       setRows(response.data.righe || []);
       setErrors([]);
       setSavedAt(response.data.created_at);
+      setPreviewedText(null);
+      setPreviewSha256(null);
       toast.success(`${response.data.prodotti} prodotti SmartVenue salvati`);
     } catch (error) {
       toast.error(apiErrorMessage(error, "Impossibile salvare il controllo SmartVenue"));
@@ -127,7 +135,7 @@ export default function SmartVenueControllo() {
             type="button"
             data-testid="smart-venue-bulk-save"
             onClick={save}
-            disabled={saving || analyzing || !rows.length || !text.trim() || errors.length > 0}
+            disabled={saving || analyzing || !rows.length || !text.trim() || errors.length > 0 || previewedText !== text || !previewSha256}
             className="inline-flex items-center gap-2 rounded-md bg-slate-900 px-4 py-2 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-50"
           >
             <FloppyDisk size={17} /> {saving ? "Salvataggio…" : "Salva controllo"}

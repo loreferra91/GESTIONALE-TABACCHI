@@ -6,6 +6,13 @@ const servedLocally = typeof window !== "undefined" && localHosts.has(window.loc
 const BACKEND_URL = servedLocally ? "" : CONFIGURED_BACKEND_URL;
 export const API = `${BACKEND_URL}/api`;
 export const api = axios.create({ baseURL: API });
+api.interceptors.request.use(config => {
+  if (!["get", "head", "options"].includes(String(config.method || "get").toLowerCase())) {
+    // Cross-site forms cannot send this header; the API rejects unverifiable writes.
+    config.headers.set("X-Gestionale-Client", "browser");
+  }
+  return config;
+});
 
 function detailItemMessage(item) {
   if (typeof item === "string") return item.trim();

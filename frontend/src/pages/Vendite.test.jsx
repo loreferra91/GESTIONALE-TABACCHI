@@ -25,7 +25,7 @@ beforeEach(async () => {
   await act(async () => root.render(<Vendite />));
   await act(async () => [...container.querySelectorAll('button')].find(b => b.textContent === 'Bulk paste da Excel').click());
 });
-afterEach(async () => { await act(async () => root.unmount()); container.remove(); jest.clearAllMocks(); delete global.IS_REACT_ACT_ENVIRONMENT; });
+afterEach(async () => { await act(async () => root.unmount()); container.remove(); jest.resetAllMocks(); delete global.IS_REACT_ACT_ENVIRONMENT; });
 async function paste(text) {
   const input = container.querySelector('[data-testid="bulk-text"]');
   await act(async () => {
@@ -50,6 +50,38 @@ test('riutilizza la chiave dopo timeout e converte 2.0 in 2', async () => {
 });
 test('mostra il conteggio completo indipendente dalla lista', () => {
   expect(container.textContent).toContain('Mostrate 0 di 501 vendite');
+});
+
+test('ignora le risposte di un giorno precedente e segnala gli errori del filtro corrente', async () => {
+  const pending = {};
+  api.get.mockImplementation((path, options) => {
+    if (path === '/vendite' || path === '/vendite/totali') {
+      const day = options?.params?.giorno;
+      return new Promise((resolve, reject) => { pending[`${day}:${path}`] = { resolve, reject }; });
+    }
+    return Promise.resolve({ data: [] });
+  });
+  const filter = container.querySelector('[data-testid="vend-giorno-filter"]');
+  const setDay = async day => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(filter, day);
+    filter.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await setDay('2026-10-10');
+  await setDay('2026-10-11');
+  await act(async () => {
+    pending['2026-10-11:/vendite'].resolve({ data: [{ id: 'new', data: '2026-10-11T12:00:00Z', codice: 'NEW', descrizione: 'Nuovo', quantita: 1, importo: 5 }] });
+    pending['2026-10-11:/vendite/totali'].resolve({ data: { importo: 5, pezzi: 1, righe: 1 } });
+  });
+  await act(async () => {
+    pending['2026-10-10:/vendite'].resolve({ data: [{ id: 'old', data: '2026-10-10T12:00:00Z', codice: 'OLD', descrizione: 'Vecchio', quantita: 1, importo: 9 }] });
+    pending['2026-10-10:/vendite/totali'].resolve({ data: { importo: 9, pezzi: 1, righe: 1 } });
+  });
+  expect(container.querySelector('[data-testid="vend-row-new"]')).not.toBeNull();
+  expect(container.querySelector('[data-testid="vend-row-old"]')).toBeNull();
+  await setDay('2026-10-12');
+  await act(async () => pending['2026-10-12:/vendite'].reject(new Error('offline')));
+  expect(container.querySelector('[data-testid="vend-load-error"]')).not.toBeNull();
+  expect(container.querySelector('[data-testid="vend-row-new"]')).toBeNull();
 });
 
 test('blocks the whole bulk request when duplicate product rows exceed shop stock', async () => {

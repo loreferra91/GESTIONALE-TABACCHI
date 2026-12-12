@@ -283,28 +283,30 @@ def create_dashboard_router(
         giacenza_iniziale_vending: float = 0,
     ) -> Dict[str, float]:
         db = get_database()
-        app_docs, accounting_ledger, accounting_snapshot, baseline = await asyncio.gather(
-            db.vendite.find(
-                {"canale": {"$regex": "^VENDING$", "$options": "i"}},
-                {
-                    "_id": 0,
-                    "data": 1,
-                    "created_at": 1,
-                    "importo": 1,
-                    "pagamento": 1,
-                    "sorgente": 1,
-                    "csv_event_key": 1,
-                    "csv_file_sha256": 1,
-                },
-            ).to_list(None),
+        accounting_ledger, accounting_snapshot, baseline = await asyncio.gather(
             get_vending_accounting_ledger_summary(),
             get_latest_vending_accounting_snapshot(),
             validated_accounting_baseline(),
         )
+        app_docs = db.vendite.find(
+            {"canale": {"$regex": "^VENDING$", "$options": "i"}},
+            {"_id": 0, "data": 1, "created_at": 1, "importo": 1,
+             "pagamento": 1, "sorgente": 1, "csv_event_key": 1, "csv_file_sha256": 1},
+        )
+        payment_totals: Dict[str, Decimal] = {}
+
+        def add_payments(values):
+            for amount, method in values:
+                bucket = vending_payment_bucket(method)
+                payment_totals[bucket] = payment_totals.get(bucket, Decimal(0)) + decimal_money(amount)
+
+        def compact_payments():
+            return [(amount, bucket) for bucket, amount in payment_totals.items()]
+
         accounting_source = accounting_ledger or accounting_snapshot
         if accounting_source:
             amounts = accounting_source.get("importi_pagamenti") or {}
-            payments = [(float(amount or 0), bucket) for bucket, amount in amounts.items()]
+            add_payments((float(amount or 0), bucket) for bucket, amount in amounts.items())
             aligned_at = parse_utc_datetime(
                 accounting_source.get("ledger_started_at") or accounting_source.get("created_at")
             )
@@ -316,7 +318,7 @@ def create_dashboard_router(
                 ]
             )
             snapshot_file_sha256 = str(accounting_source.get("sha256") or "")
-            for document in app_docs:
+            async for document in app_docs:
                 if accounting_ledger and str(document.get("sorgente") or "").upper() == "CSV_VENDING":
                     continue
                 event_key = str(document.get("csv_event_key") or "")
@@ -328,9 +330,9 @@ def create_dashboard_router(
                 created_at = parse_utc_datetime(document.get("created_at"))
                 if not aligned_at or not created_at or created_at <= aligned_at:
                     continue
-                payments.extend(vending_payment_values([document], legacy_raw=False))
+                add_payments(vending_payment_values([document], legacy_raw=False))
             result = calculate_dashboard_balances(
-                payments,
+                compact_payments(),
                 saldo_cassa,
                 totale_prelievi_vending,
                 totale_scontrini,
@@ -350,33 +352,38 @@ def create_dashboard_router(
 
         if baseline:
             aligned_at = parse_utc_datetime(baseline["effective_at"])
-            payments = [(float(amount or 0), bucket) for bucket, amount in
-                        baseline["vending_payments_opening"].items()]
-            for document in app_docs:
+            add_payments((float(amount or 0), bucket) for bucket, amount in
+                         baseline["vending_payments_opening"].items())
+            async for document in app_docs:
                 created_at = parse_utc_datetime(document.get("created_at"))
                 if created_at and created_at > aligned_at:
-                    payments.extend(vending_payment_values([document], legacy_raw=False))
+                    add_payments(vending_payment_values([document], legacy_raw=False))
             result = calculate_dashboard_balances(
-                payments, saldo_cassa, totale_prelievi_vending,
+                compact_payments(), saldo_cassa, totale_prelievi_vending,
                 totale_scontrini, giacenza_iniziale_vending,
             )
             result.update({"fonteVendingContabile": "BASELINE_MONGO",
                            "fonteVendingAllineataIl": baseline["effective_at"]})
             return result
 
-        historical_docs = await db.db_storico_vending_ext.find({}, {"_id": 0, "raw": 1}).to_list(None)
-        payments = vending_payment_values(historical_docs, legacy_raw=True)
-        cutoff = latest_historical_vending_date(historical_docs)
-        supplemental_app_docs = []
-        for document in app_docs:
-            if historical_docs and cutoff is None and not latest_import_created_at:
+        cutoff = None
+        has_historical_docs = False
+        async for document in db.db_storico_vending_ext.find({}, {"_id": 0, "raw": 1}):
+            has_historical_docs = True
+            add_payments(vending_payment_values([document], legacy_raw=True))
+            raw = document.get("raw") or []
+            value = raw[2] if len(raw) > 2 and raw[2] else (raw[1] if len(raw) > 1 else None)
+            day = parse_sale_date(value)
+            if day and (cutoff is None or day > cutoff):
+                cutoff = day
+        async for document in app_docs:
+            if has_historical_docs and cutoff is None and not latest_import_created_at:
                 continue
             if not is_sale_after_excel_import(document, cutoff, latest_import_created_at):
                 continue
-            supplemental_app_docs.append(document)
-        payments.extend(vending_payment_values(supplemental_app_docs, legacy_raw=False))
+            add_payments(vending_payment_values([document], legacy_raw=False))
         return calculate_dashboard_balances(
-            payments,
+            compact_payments(),
             saldo_cassa,
             totale_prelievi_vending,
             totale_scontrini,
@@ -420,8 +427,12 @@ def create_dashboard_router(
                 {"_id": 0, "valore": 1},
             ),
         )
-        historical_dates = await db.db_storico_vend.find({}, {"_id": 0, "data": 1}).to_list(None) if not baseline else []
-        latest_imported_sale = latest_sale_date(historical_dates)
+        latest_imported_sale = None
+        if not baseline:
+            async for document in db.db_storico_vend.find({}, {"_id": 0, "data": 1}):
+                day = parse_sale_date(document.get("data"))
+                if day and (latest_imported_sale is None or day > latest_imported_sale):
+                    latest_imported_sale = day
         opening_cash = normalize_money((opening_document or {}).get("valore") or 0)
         gross_withdrawals = normalize_money(prelievi.get("totale") or 0)
         balances = await dashboard_balances(
@@ -444,12 +455,12 @@ def create_dashboard_router(
     async def shop_sold_accounting_corrections(latest_import_created_at: Any = None) -> float:
         db = get_database()
         cutoff = parse_utc_datetime(latest_import_created_at)
-        documents = await db.rettifiche_venduti.find(
+        documents = db.rettifiche_venduti.find(
             {"campo": "venduti_negozio"},
             {"_id": 0, "created_at": 1, "importo_contabile": 1},
-        ).to_list(None)
+        )
         total = Decimal(0)
-        for document in documents:
+        async for document in documents:
             created_at = parse_utc_datetime(document.get("created_at"))
             if cutoff and (not created_at or created_at <= cutoff):
                 continue
@@ -729,8 +740,12 @@ def create_dashboard_router(
             decimal_money,
         )
         pivot_result["kpi"].update(purchase_breakdown)
-        date_vendite_importate = await db.db_storico_vend.find({}, {"_id": 0, "data": 1}).to_list(None) if not baseline_contabile else []
-        ultima_vendita_importata = latest_sale_date(date_vendite_importate)
+        ultima_vendita_importata = None
+        if not baseline_contabile:
+            async for document in db.db_storico_vend.find({}, {"_id": 0, "data": 1}):
+                day = parse_sale_date(document.get("data"))
+                if day and (ultima_vendita_importata is None or day > ultima_vendita_importata):
+                    ultima_vendita_importata = day
         import_totali = (ultimo_import_contabile or {}).get("totali", {})
         venduto_negozio_excel = normalize_money(
             baseline_contabile["shop_cash_sales_opening"] if baseline_contabile

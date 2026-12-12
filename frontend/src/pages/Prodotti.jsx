@@ -59,13 +59,20 @@ export default function Prodotti() {
         prezzo: parseFloat(form.prezzo) || 0,
         giacenza_negozio: parseInt(form.giacenza_negozio) || 0,
       };
-      if (editing) await api.put(`/prodotti/${editing}`, payload);
+      if (editing) await api.put(`/prodotti/${editing}`, { ...payload, versione: form.versione ?? 0, giacenza_attesa: form.giacenza_attesa ?? 0, catalogo_versione: form.catalogo_versione || "" });
       else await api.post("/prodotti", payload);
       toast.success(editing ? "Prodotto aggiornato" : "Prodotto creato");
       setEditing(null);
       setForm({ codice: "", descrizione: "", categoria: "ACCESSORI", prezzo: "", giacenza_negozio: "" });
       load();
     } catch (e) {
+      if (e?.response?.status === 409) {
+        await load();
+        setEditing(null);
+        setForm({ codice: "", descrizione: "", categoria: "ACCESSORI", prezzo: "", giacenza_negozio: "" });
+        toast.error("Prodotto modificato nel frattempo: dati aggiornati. Riapri la modifica e riprova.");
+        return;
+      }
       toast.error(apiErrorMessage(e, "Errore salvataggio prodotto"));
     }
   };
@@ -83,7 +90,7 @@ export default function Prodotti() {
 
   const startEdit = (r) => {
     setEditing(r.id);
-    setForm({ codice: r.codice, descrizione: r.descrizione, categoria: r.categoria, prezzo: String(r.prezzo ?? ""), giacenza_negozio: String(r.giacenza_negozio ?? "") });
+    setForm({ codice: r.codice, descrizione: r.descrizione, categoria: r.categoria, prezzo: String(r.prezzo ?? ""), giacenza_negozio: String(r.giacenza_negozio ?? ""), giacenza_attesa: r.giacenza_negozio ?? 0, versione: r.versione ?? 0, catalogo_versione: r.catalogo_versione || "" });
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
