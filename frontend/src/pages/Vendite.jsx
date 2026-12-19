@@ -374,18 +374,31 @@ export default function Vendite() {
     if (csvRef.current) csvRef.current.value = "";
   };
 
-  const uploadCsv = async (override = false) => {
+  const uploadCsv = async (mode = null) => {
     if (!csvFile || !csvPreview?.contabilita_csv?.righe || csvUndoing || csvBusy.current) return;
-    const token = override ? csvPreview.conferma_giacenza_token : null;
-    if (!csvPreview.importabile && !token) return;
-    if (override && (!token || !window.confirm(`Confermi sotto la tua responsabilità? Le vendite antecedenti al conteggio fisico (${csvPreview.colonne_vendite_precedenti_alla_giacenza.join(", ")}) saranno registrate, contabilizzate e SCALATE dalla giacenza come tutte le altre. Se erano già comprese nel conteggio, potresti avere una giacenza teorica inferiore a quella reale. Verifica e rettifica durante la ricarica.`))) return;
+    const token = mode === "debit" ? csvPreview.conferma_giacenza_token : null;
+    const refill = mode === "refill" ? csvPreview.riconcilia_ricarica : null;
+    if (!csvPreview.importabile && !token && !refill) return;
+    if (mode === "debit" && (!token || !window.confirm(`Confermi sotto la tua responsabilità? Le vendite antecedenti al conteggio fisico (${csvPreview.colonne_vendite_precedenti_alla_giacenza.join(", ")}) saranno registrate, contabilizzate e SCALATE dalla giacenza come tutte le altre. Se erano già comprese nel conteggio, potresti avere una giacenza teorica inferiore a quella reale. Verifica e rettifica durante la ricarica.`))) return;
+    let presentiPrima = null;
+    if (refill) {
+      const entered = window.prompt(`Quanti pezzi erano fisicamente nella colonna ${refill.colonna} prima di aggiungerne ${refill.pezzi_caricati}? Inserisci il numero contato prima della ricarica.`);
+      if (entered === null) return;
+      presentiPrima = Number(entered.trim());
+      if (!Number.isInteger(presentiPrima) || entered.trim() === "" || presentiPrima !== refill.presenti_prima) {
+        toast.error(`Il conteggio deve corrispondere ai ${refill.presenti_prima} pezzi registrati prima della ricarica. Nessun dato modificato.`);
+        return;
+      }
+      if (!window.confirm(`Confermi che ${presentiPrima} pezzi erano fisicamente in ${refill.colonna} prima di aggiungerne ${refill.pezzi_caricati}? La vendita precedente sarà registrata senza un secondo scarico; le altre vendite nuove saranno scalate.`)) return;
+    }
     csvBusy.current = true;
     setCsvImporting(true);
     const fd = new FormData();
     fd.append("file", csvFile);
     try {
       const { data: j } = await api.post("/vendite/import-csv-vending", fd, {
-        params: { pagamento: csvPag, ...(token ? { conferma_giacenza_token: token } : {}) },
+        params: { pagamento: csvPag, ...(token ? { conferma_giacenza_token: token } : {}),
+          ...(refill ? { riconcilia_ricarica_token: refill.token, presenti_prima_ricarica: presentiPrima } : {}) },
       });
       setCsvResult(j);
       if (j.batch_id) setLastCsvImport({ id: j.batch_id, ...j, status: "active" });
@@ -705,7 +718,10 @@ export default function Vendite() {
                   {csvImporting ? "Aggiornamento…" : csvPreview.righe ? "Conferma vendite e contabilità" : "Allinea solo contabilità"}
                 </button>
                 {!csvPreview.importabile && csvPreview.conferma_giacenza_token && (
-                  <button data-testid="csv-confirm-override" onClick={() => uploadCsv(true)} disabled={csvImporting || csvUndoing || !csvPreview.contabilita_csv?.righe} className="rounded-md bg-amber-700 px-4 py-2 text-sm font-bold text-white hover:bg-amber-800 disabled:opacity-40">Conferma comunque</button>
+                  <button data-testid="csv-confirm-override" onClick={() => uploadCsv("debit")} disabled={csvImporting || csvUndoing || !csvPreview.contabilita_csv?.righe} className="rounded-md bg-amber-700 px-4 py-2 text-sm font-bold text-white hover:bg-amber-800 disabled:opacity-40">Conferma comunque</button>
+                )}
+                {!csvPreview.importabile && csvPreview.riconcilia_ricarica && (
+                  <button data-testid="csv-confirm-refill" onClick={() => uploadCsv("refill")} disabled={csvImporting || csvUndoing || !csvPreview.contabilita_csv?.righe} className="rounded-md bg-blue-700 px-4 py-2 text-sm font-bold text-white hover:bg-blue-800 disabled:opacity-40">Riconcilia ricarica</button>
                 )}
               </div>
             </div>
@@ -745,7 +761,7 @@ export default function Vendite() {
                         <td className="whitespace-nowrap px-3 py-2 text-right font-mono">{formatEur(sale.prezzo)}</td>
                         <td className="whitespace-nowrap px-3 py-2">{sale.pagamento}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-xs">
-                          {sale.scala_giacenza ? "Scala 1 pezzo" : csvPreview.conferma_giacenza_token && sale.giacenza_motivo === "VENDITA_PRECEDENTE_AL_CONTEGGIO_FISICO" ? "Conferma: scala 1 pezzo" : "Bloccata: verifica giacenza"}
+                          {sale.scala_giacenza ? "Scala 1 pezzo" : csvPreview.riconcilia_ricarica?.event_key === sale.csv_event_key ? "Riconcilia: già compresa prima della ricarica" : csvPreview.conferma_giacenza_token && sale.giacenza_motivo === "VENDITA_PRECEDENTE_AL_CONTEGGIO_FISICO" ? "Conferma: scala 1 pezzo" : "Bloccata: verifica giacenza"}
                         </td>
                       </tr>
                     ))}
@@ -759,8 +775,8 @@ export default function Vendite() {
               </div>
             )}
             {!csvPreview.importabile && (
-              <div className={`mt-4 rounded-md border px-3 py-2 text-sm ${csvPreview.conferma_giacenza_token ? "border-amber-200 bg-amber-50 text-amber-900" : "border-red-200 bg-red-50 text-red-800"}`}>
-                {csvPreview.conferma_giacenza_token ? "Attenzione: puoi confermare comunque; tutte le nuove vendite saranno scalate dalla giacenza. Verifica eventuali differenze fisiche durante la ricarica." : "Import bloccato per proteggere la giacenza."}
+              <div className={`mt-4 rounded-md border px-3 py-2 text-sm ${csvPreview.conferma_giacenza_token || csvPreview.riconcilia_ricarica ? "border-amber-200 bg-amber-50 text-amber-900" : "border-red-200 bg-red-50 text-red-800"}`}>
+                {csvPreview.riconcilia_ricarica ? `Ricarica registrata in ${csvPreview.riconcilia_ricarica.colonna}: ${csvPreview.riconcilia_ricarica.presenti_prima} pezzi prima, ${csvPreview.riconcilia_ricarica.pezzi_caricati} aggiunti. Se il conteggio fisico prima della ricarica coincide, puoi importare la vendita precedente senza un secondo scarico.` : csvPreview.conferma_giacenza_token ? "Attenzione: puoi confermare comunque; tutte le nuove vendite saranno scalate dalla giacenza. Verifica eventuali differenze fisiche durante la ricarica." : "Import bloccato per proteggere la giacenza."}
                 {csvPreview.colonne_senza_riferimento_giacenza?.length > 0 && <> Manca la data della rilevazione per: {csvPreview.colonne_senza_riferimento_giacenza.join(", ")}.</>}
                 {csvPreview.colonne_riferimento_giacenza_ambiguo?.length > 0 && <> Ricarica o ripristino non dimostrano lo scarico delle vendite precedenti nelle colonne: {csvPreview.colonne_riferimento_giacenza_ambiguo.join(", ")}.</>}
                 {csvPreview.colonne_vendite_precedenti_alla_giacenza?.length > 0 && <> Vendite antecedenti al conteggio fisico da riconciliare nelle colonne: {csvPreview.colonne_vendite_precedenti_alla_giacenza.join(", ")}.</>}

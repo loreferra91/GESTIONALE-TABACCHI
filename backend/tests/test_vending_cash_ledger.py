@@ -916,6 +916,70 @@ def test_csv_before_incremental_or_restored_snapshot_requires_physical_check(mon
     assert sales == []
 
 
+def test_refill_count_reconciles_one_earlier_sale_without_double_debit(monkeypatch):
+    database = fresh_db(monkeypatch)
+    raw = (
+        "Data;Nome prodotto;Prezzo;Colonna;Codice AAMS;Categoria;Pagamento\n"
+        "04/10/2026 09:36;WINSTON BLUE;5,8;1-A07;338;Sigarette;Contanti\n"
+        "04/10/2026 11:00;WINSTON BLUE;5,8;1-A07;338;Sigarette;Carte\n"
+    )
+
+    async def upload():
+        return UploadFile(filename="refill.csv", file=io.BytesIO(raw.encode()))
+
+    async def scenario():
+        await database.prodotti.insert_one({
+            "id": "product-338", "codice": "AMMS338", "descrizione": "WINSTON BLUE",
+            "giacenza_vending": 5, "venduti_vending": 0,
+        })
+        await database.vending.insert_one({
+            "id": "column-a07", "colonna": "A07", "codice": "AMMS338", "giacenza": 5,
+            "giacenza_aggiornata_il": "2026-10-04T08:00:00+00:00",
+            "giacenza_sorgente": "RICARICA_COMPLETA",
+        })
+        await database.inventory_movements.insert_one({
+            "_id": "refill-a07", "id": "refill-a07", "source": "RICARICA_COMPLETA",
+            "source_id": "refill", "location": "VENDING", "location_id": "column-a07",
+            "column": "A07", "code": "AMMS338", "delta": 4,
+            "balance_before": 1, "balance_after": 5,
+            "recorded_at": "2026-10-04T08:00:01+00:00", "has_gap": False,
+        })
+        preview = await server.preview_csv_vending(await upload())
+        candidate = preview["riconcilia_ricarica"]
+        try:
+            await server.import_csv_vending(
+                await upload(), riconcilia_ricarica_token=candidate["token"],
+                presenti_prima_ricarica=2,
+            )
+        except HTTPException as error:
+            wrong_count_status = error.status_code
+        else:
+            wrong_count_status = None
+        imported = await server.import_csv_vending(
+            await upload(), riconcilia_ricarica_token=candidate["token"],
+            presenti_prima_ricarica=1,
+        )
+        column = await database.vending.find_one({"id": "column-a07"}, {"_id": 0})
+        sales = await database.vendite.find({"batch_id": imported["batch_id"]}).sort("data", 1).to_list(10)
+        movements = await database.inventory_movements.find({"source": "VENDITA_CSV"}).to_list(10)
+        undone = await server.annulla_csv_vending(imported["batch_id"])
+        restored = await database.vending.find_one({"id": "column-a07"}, {"_id": 0})
+        return preview, wrong_count_status, imported, column, sales, movements, undone, restored
+
+    preview, wrong_count_status, imported, column, sales, movements, undone, restored = asyncio.run(scenario())
+    assert preview["importabile"] is False
+    assert preview["riconcilia_ricarica"]["presenti_prima"] == 1
+    assert preview["riconcilia_ricarica"]["pezzi_caricati"] == 4
+    assert wrong_count_status == 409
+    assert imported["inseriti"] == 2
+    assert column["giacenza"] == 4
+    assert [sale["stock_effect_applied"] for sale in sales] == [False, True]
+    assert sales[0]["stock_effect_reason"] == "GIA_COMPRESA_PRIMA_RICARICA"
+    assert len(movements) == 1
+    assert undone["rimossi"] == 2
+    assert restored["giacenza"] == 5
+
+
 def test_registering_and_deleting_withdrawal_updates_vending_cash(monkeypatch):
     database = fresh_db(monkeypatch)
     asyncio.run(database.cassa_vending_stato.insert_one({"id": "saldo", "giacenza": 237.55}))
