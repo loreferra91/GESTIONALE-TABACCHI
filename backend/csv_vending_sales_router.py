@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from pymongo import ReturnDocument
@@ -37,6 +38,49 @@ def create_csv_vending_sales_router(
     create_backup_snapshot: Callable[..., Any],
 ) -> Dict[str, Any]:
     router = APIRouter()
+
+    async def restock_reconciliation(parsed, content, pagamento):
+        """Offer a no-debit import only for one sale covered by a recorded refill count."""
+        stock = parsed["stock"]
+        blocked = [row for row in parsed["righe"] if row.get("giacenza_motivo") == "RIFERIMENTO_GIACENZA_NON_FISICO"]
+        if (parsed["errori"] or len(blocked) != 1
+                or stock["colonne_riferimento_giacenza_ambiguo"] != [blocked[0]["colonna"]]
+                or stock["colonne_non_trovate"] or stock["colonne_senza_riferimento_giacenza"]
+                or stock["colonne_vendite_precedenti_alla_giacenza"] or stock["errori_giacenza"]):
+            return None
+        row = blocked[0]
+        db = get_database()
+        column = await db.vending.find_one({"colonna": row["colonna"]}, {"_id": 0})
+        if not column or column.get("giacenza_sorgente") not in {"RICARICA", "RICARICA_COMPLETA"}:
+            return None
+        movement = await db.inventory_movements.find_one(
+            {"location": "VENDING", "location_id": column.get("id"),
+             "source": {"$in": ["RICARICA_SINGOLA", "RICARICA_COMPLETA"]}},
+            {"_id": 0}, sort=[("recorded_at", -1)],
+        )
+        if not movement or movement.get("source") != ("RICARICA_SINGOLA" if column["giacenza_sorgente"] == "RICARICA" else "RICARICA_COMPLETA"):
+            return None
+        before, added = movement.get("balance_before"), movement.get("delta")
+        if (type(before) is not int or before < 0 or type(added) is not int or added <= 0
+                or movement.get("balance_after") != before + added
+                or movement.get("code") != column.get("codice")):
+            return None
+        try:
+            sale_at = datetime.fromisoformat(row["data"]).replace(tzinfo=ZoneInfo("Europe/Rome"))
+            refill_at = datetime.fromisoformat(str(column["giacenza_aggiornata_il"]))
+            recorded_at = datetime.fromisoformat(str(movement["recorded_at"]))
+            if refill_at.tzinfo is None:
+                return None
+            if not (sale_at < refill_at and abs((recorded_at - refill_at).total_seconds()) <= 300):
+                return None
+        except (ValueError, KeyError, TypeError):
+            return None
+        evidence = ["REFILL_COUNT_NO_DEBIT_V1", hashlib.sha256(content).hexdigest(),
+                    pagamento, row["csv_event_key"], row["giacenza_versione"],
+                    row["giacenza_attuale"], movement["id"], before, added]
+        token = hashlib.sha256(json.dumps(evidence, separators=(",", ":")).encode()).hexdigest()
+        return {"token": token, "colonna": row["colonna"], "event_key": row["csv_event_key"],
+                "presenti_prima": before, "pezzi_caricati": added, "movement_id": movement["id"]}
 
     def physical_count_override_shortages(parsed):
         """Check total pending debits, including the warned physical-count rows."""
@@ -118,6 +162,7 @@ def create_csv_vending_sales_router(
             **parsed["stock"],
             "importabile": parsed["stock"]["importabile"] and not parsed["errori"],
             "conferma_giacenza_token": physical_count_override_token(parsed, content, pagamento),
+            "riconcilia_ricarica": await restock_reconciliation(parsed, content, pagamento),
             "errori_giacenza_conferma": physical_count_override_shortages(parsed),
             "contabilita_csv": accounting_summary,
             "vendite": parsed["righe"],
@@ -208,6 +253,8 @@ def create_csv_vending_sales_router(
     async def import_csv_vending(
         file: UploadFile = File(...), pagamento: str = "CONTANTI",
         conferma_giacenza_token: str | None = None,
+        riconcilia_ricarica_token: str | None = None,
+        presenti_prima_ricarica: int | None = None,
     ):
         db = get_database()
         content = await read_capped(file)
@@ -221,6 +268,21 @@ def create_csv_vending_sales_router(
             )
         stock_summary = parsed["stock"]
         override_rows = []
+        reconciled = None
+        if conferma_giacenza_token is not None and riconcilia_ricarica_token is not None:
+            raise HTTPException(422, "Scegli una sola modalità di riconciliazione")
+        if riconcilia_ricarica_token is not None:
+            candidate = await restock_reconciliation(parsed, content, pagamento)
+            if (not candidate or candidate["token"] != riconcilia_ricarica_token
+                    or presenti_prima_ricarica != candidate["presenti_prima"]):
+                raise HTTPException(409, "Conteggio prima della ricarica non valido o giacenza cambiata: ricaricare il CSV")
+            reconciled = candidate
+            for row in parsed["righe"]:
+                if row["csv_event_key"] == candidate["event_key"]:
+                    row["giacenza_motivo"] = "GIA_COMPRESA_PRIMA_RICARICA"
+            stock_summary = {**stock_summary, "importabile": True,
+                             "colonne_riferimento_giacenza_ambiguo": [],
+                             "righe_gia_comprese_nella_giacenza": 1}
         if conferma_giacenza_token is not None and not stock_summary["importabile"]:
             expected = physical_count_override_token(parsed, content, pagamento)
             if not expected or expected != conferma_giacenza_token:
@@ -341,7 +403,7 @@ def create_csv_vending_sales_router(
                             raise ValueError(f"colonna {colonna} non più disponibile")
                     if column:
                         confirmed_with_debit = csv_row["csv_event_key"] in override_rows
-                        if not csv_row.get("scala_giacenza"):
+                        if not csv_row.get("scala_giacenza") and csv_row.get("giacenza_motivo") != "GIA_COMPRESA_PRIMA_RICARICA":
                             raise ValueError(f"vendita {colonna} priva di scarico giacenza")
                         if column.get("giacenza_aggiornata_il") != csv_row.get("giacenza_versione"):
                             raise ValueError(f"giacenza della colonna {colonna} cambiata dopo la verifica CSV")
@@ -360,6 +422,14 @@ def create_csv_vending_sales_router(
                                 "stock_reference_at": csv_row.get("giacenza_rilevata_il"),
                                 "observed_stock": csv_row.get("giacenza_attuale"),
                                 "confirmation_token": conferma_giacenza_token,
+                            }
+                        if reconciled and csv_row["csv_event_key"] == reconciled["event_key"]:
+                            undo_meta["stock_override"] = {
+                                "confirmed_at": created_at,
+                                "mode": "NO_ADDITIONAL_DEBIT_AFTER_REFILL_COUNT",
+                                "refill_movement_id": reconciled["movement_id"],
+                                "presenti_prima": reconciled["presenti_prima"],
+                                "pezzi_caricati": reconciled["pezzi_caricati"],
                             }
                         if csv_row.get("scala_giacenza"):
                             before = int(column.get("giacenza") or 0)
@@ -520,6 +590,12 @@ def create_csv_vending_sales_router(
                                                "event_keys": override_rows,
                                                "confirmation_token": conferma_giacenza_token}}
                            if override_rows else {}),
+                        **({"restock_reconciliation": {"mode": "NO_ADDITIONAL_DEBIT_AFTER_REFILL_COUNT",
+                                                      "event_key": reconciled["event_key"],
+                                                      "refill_movement_id": reconciled["movement_id"],
+                                                      "presenti_prima": reconciled["presenti_prima"],
+                                                      "pezzi_caricati": reconciled["pezzi_caricati"]}}
+                           if reconciled else {}),
                         "status": "active",
                     }
                 )

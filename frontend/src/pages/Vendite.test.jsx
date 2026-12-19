@@ -148,6 +148,38 @@ test("consente la conferma esplicita solo per il conflitto temporale", async () 
   }
 });
 
+test("riconcilia la vendita precedente alla ricarica solo dopo il conteggio confermato", async () => {
+  const prompt = jest.spyOn(window, "prompt").mockReturnValueOnce("2").mockReturnValueOnce("1");
+  const confirm = jest.spyOn(window, "confirm").mockReturnValue(true);
+  try {
+    api.post.mockResolvedValueOnce({ data: {
+      righe: 2, importabile: false, contabilita_csv: { righe: 2 },
+      riconcilia_ricarica: { token: "refill-token", colonna: "A07", event_key: "sale-1",
+        presenti_prima: 1, pezzi_caricati: 4 },
+      vendite: [{ riga: 1, data: "2026-10-04T09:36:00", csv_event_key: "sale-1",
+        nome: "WINSTON BLUE", colonna: "A07", prezzo: 5.8, pagamento: "CONTANTI" }],
+    } }).mockResolvedValueOnce({ data: { inseriti: 2, righe_da_scalare: 1 } });
+    const tab = [...container.querySelectorAll("button")].find(button => button.textContent === "Importa CSV Vending");
+    await act(async () => tab.click());
+    const input = container.querySelector('[data-testid="csv-file"]');
+    Object.defineProperty(input, "files", { value: [new File(["csv"], "vendite.csv")] });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    const button = container.querySelector('[data-testid="csv-confirm-refill"]');
+    expect(button).not.toBeNull();
+    expect(container.textContent).toContain("Riconcilia: già compresa prima della ricarica");
+    await act(async () => button.click());
+    expect(api.post).toHaveBeenCalledTimes(1);
+    await act(async () => button.click());
+    expect(api.post).toHaveBeenNthCalledWith(2, "/vendite/import-csv-vending", expect.any(FormData), {
+      params: { pagamento: "CONTANTI", riconcilia_ricarica_token: "refill-token", presenti_prima_ricarica: 1 },
+    });
+    expect(confirm).toHaveBeenCalledTimes(1);
+  } finally {
+    prompt.mockRestore();
+    confirm.mockRestore();
+  }
+});
+
 test('mantiene la chiave dopo un timeout e ne crea una nuova se cambia la vendita', async () => {
   await act(async () => container.querySelector('[data-testid="vend-tab-manuale"]').click());
   const edit = async (testId, value) => {
