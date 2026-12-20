@@ -896,9 +896,7 @@ def create_auto_order_router(
         columns_by_code: Dict[str, List[Dict[str, Any]]] = {}
         for column in columns:
             columns_by_code.setdefault(str(column.get("codice") or ""), []).append(column)
-        for row in result.get("rows") or []:
-            if not (int(row.get("quantita_2") or 0) > 0 or int(row.get("quantita_suggerita") or 0) > 0):
-                continue
+        async def check_stock_register(row):
             code = str(row.get("codice") or "")
             locations = [("NEGOZIO", code)] + [
                 ("VENDING", str(col["id"])) for col in columns_by_code.get(code, []) if col.get("id")
@@ -911,6 +909,23 @@ def create_auto_order_router(
                 check = await reconcile_location(db, location=location, location_id=location_id)
                 if check["status"] in {"SALDO_DIVERGENTE", "LACUNA_STORICA", "PRODOTTO_CAMBIATO", "UBICAZIONE_ASSENTE", "OLTRE_CAPACITA"}:
                     drift.append(f"{location}:{check.get('column') or location_id}:{check['status']}")
+            return drift
+
+        rows_to_check = [
+            row for row in result.get("rows") or []
+            if int(row.get("quantita_2") or 0) > 0 or int(row.get("quantita_suggerita") or 0) > 0
+        ]
+        # A serial round trip per shop and vending location can exceed the
+        # browser's comparison timeout. Bound concurrent reads so Atlas is not
+        # flooded, then attach results in the original row order.
+        semaphore = asyncio.Semaphore(8)
+
+        async def bounded_check(row):
+            async with semaphore:
+                return await check_stock_register(row)
+
+        drifts = await asyncio.gather(*(bounded_check(row) for row in rows_to_check))
+        for row, drift in zip(rows_to_check, drifts):
             if drift:
                 row.setdefault("anomalie", []).append("Registro scorte: " + ", ".join(drift))
         result.update(readiness(ao, result))

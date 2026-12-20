@@ -138,9 +138,16 @@ export default function AutoOrder() {
       const r = await api.get("/auto-order", { timeout: 20000 });
       setData(r.data);
       setCoverageDays(String(r.data?.parametri?.GIORNI_COPERTURA_TARGET || 14));
-      const comparisonRequest = api.get("/auto-order/confronto", { timeout: 30000 })
-        .then(response => response.data?.mode === "CONFRONTO_SENZA_CONFERMA" ? response.data : null)
-        .catch(() => { setComparisonError("Previsione 3.1 non disponibile: continua a usare 2.0."); return null; });
+      const comparisonRequest = api.get("/auto-order/confronto", { timeout: 90000 })
+        .then(response => {
+          if (response.data?.mode === "CONFRONTO_SENZA_CONFERMA") return response.data;
+          setComparisonError("Risposta 3.1 non valida. Riprova il calcolo.");
+          return null;
+        })
+        .catch(err => {
+          setComparisonError(`Previsione 3.1 non disponibile: ${apiErrorMessage(err, "errore del server")}. Riprova con Ricalcola.`);
+          return null;
+        });
       try {
         const supplies = await api.get("/auto-order/forniture", { timeout: 20000 });
         setPendingOrders(Array.isArray(supplies.data) ? supplies.data : []);
