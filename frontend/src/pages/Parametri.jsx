@@ -3,10 +3,68 @@ import Layout from "../components/Layout";
 import { api, API, apiErrorMessage } from "../lib/api";
 import { Card, Badge, formatNum } from "../components/UI";
 import { toast } from "sonner";
-import { UploadSimple, CheckCircle, WarningCircle, DownloadSimple } from "@phosphor-icons/react";
+import { UploadSimple, CheckCircle, WarningCircle, DownloadSimple, MagnifyingGlass } from "@phosphor-icons/react";
 import ConfirmDialog from "../components/ConfirmDialog";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+const PARAMETER_GROUPS = [
+  {
+    title: "Riordino automatico",
+    description: "Quando proporre un ordine e quanta scorta mantenere.",
+    names: ["GIORNI_COPERTURA_MIN", "GIORNI_COPERTURA_TARGET", "AUTO_ORDER_FATTORE_SICUREZZA", "AUTO_ORDER_WEEKLY_FRIDAY", "AUTO_ORDER_LEAD_TIME_GG", "AUTO_ORDER_REVIEW_PERIOD_GG", "AUTO_ORDER_MAX_ETA_IMPORT_GG", "AUTO_ORDER_3_1_ENABLED", "AUTO_ORDER_ML_ENABLED", "AUTO_ORDER_FINESTRA_BREVE_GG", "AUTO_ORDER_FINESTRA_GG", "AUTO_ORDER_FINESTRA_LUNGA_GG", "AUTO_ORDER_MIN_VENDUTO_BREVE", "AUTO_ORDER_MIN_VENDUTO_LUNGO", "AUTO_ORDER_PESO_BREVE"],
+  },
+  {
+    title: "Lotti di acquisto",
+    description: "Quantità standard ordinate per ciascuna categoria.",
+    names: ["LOTTO_SIGARETTE", "LOTTO_SIGARETTI", "LOTTO_SIGARI", "LOTTO_TRINCIATI_PER_SIGARETTA", "LOTTO_ALTRI_TABACCHI_DA_FUMO", "LOTTO_FIUTO_E_MASTICO", "LOTTO_INALAZIONE_SENZA_COMBUSTIONE", "LOTTO_ELETTRONICHE", "LOTTO_ACCESSORI"],
+  },
+  {
+    title: "Scorte e vendite",
+    description: "Soglie usate per scorte, velocità di vendita e vending.",
+    names: ["SCORTA_MINIMA_NEGOZIO_VENDING", "SOGLIA_ALLERT_PCT", "FAST_VENDUTO30_MIN", "SLOW_VENDUTO30_MAX", "SLOW_TARGET_FACTOR", "FATT_SETTIMANALE", "GIORNI_STORICO_VEND", "PERIODO_VENDUTI_GG", "VENDITE_GIORNALIERE_MESE"],
+  },
+  {
+    title: "Attività e calcoli",
+    description: "Data di apertura e valori usati nei calcoli generali.",
+    names: ["DATA_APERTURA", "AGGIO_PCT", "GIORNI_SETTIMANA"],
+  },
+];
+
+const PARAMETER_LABELS = {
+  GIORNI_COPERTURA_MIN: "Riordina sotto questa copertura",
+  GIORNI_COPERTURA_TARGET: "Copertura desiderata dopo il riordino",
+  AUTO_ORDER_FATTORE_SICUREZZA: "Margine di sicurezza",
+  AUTO_ORDER_WEEKLY_FRIDAY: "Consegna settimanale del venerdì",
+  AUTO_ORDER_LEAD_TIME_GG: "Tempo di consegna",
+  AUTO_ORDER_REVIEW_PERIOD_GG: "Intervallo fra revisioni",
+  AUTO_ORDER_MAX_ETA_IMPORT_GG: "Età massima dei dati importati",
+  AUTO_ORDER_3_1_ENABLED: "Conferma ordini 3.1",
+  AUTO_ORDER_ML_ENABLED: "Previsioni ML",
+  AUTO_ORDER_FINESTRA_BREVE_GG: "Periodo di vendita recente",
+  AUTO_ORDER_FINESTRA_GG: "Periodo di domanda Auto-Order",
+  AUTO_ORDER_FINESTRA_LUNGA_GG: "Periodo di vendita lungo",
+  AUTO_ORDER_MIN_VENDUTO_BREVE: "Vendite minime nel periodo recente",
+  AUTO_ORDER_MIN_VENDUTO_LUNGO: "Vendite minime nel periodo lungo",
+  AUTO_ORDER_PESO_BREVE: "Peso delle vendite recenti",
+  SCORTA_MINIMA_NEGOZIO_VENDING: "Scorta da lasciare in negozio",
+  SOGLIA_ALLERT_PCT: "Soglia di allerta scorte",
+  FAST_VENDUTO30_MIN: "Soglia prodotti a vendita rapida",
+  SLOW_VENDUTO30_MAX: "Soglia prodotti a vendita lenta",
+  SLOW_TARGET_FACTOR: "Scorta per prodotti a vendita lenta",
+  FATT_SETTIMANALE: "Fabbisogno settimanale",
+  GIORNI_STORICO_VEND: "Periodo dello storico vendite",
+  PERIODO_VENDUTI_GG: "Periodo venduti importati da Excel",
+  VENDITE_GIORNALIERE_MESE: "Divisore delle vendite giornaliere",
+  DATA_APERTURA: "Data di apertura attività",
+  AGGIO_PCT: "Aggio tabaccaio",
+  GIORNI_SETTIMANA: "Giorni per settimana",
+};
+
+function parameterLabel(row) {
+  if (row.nome.startsWith("LOTTO_")) return `Lotto ${row.nome.slice(6).replaceAll("_", " ").toLowerCase()}`;
+  return PARAMETER_LABELS[row.nome] || row.descrizione || row.nome.replaceAll("_", " ").toLowerCase();
+}
 
 function isValidIsoDate(year, month, day) {
   const date = new Date(Date.UTC(year, month - 1, day));
@@ -58,6 +116,8 @@ export default function Parametri() {
   const [workingBackup, setWorkingBackup] = useState(false);
   const [openingVendingCash, setOpeningVendingCash] = useState("0");
   const [savingOpeningVendingCash, setSavingOpeningVendingCash] = useState(false);
+  const [parameterSearch, setParameterSearch] = useState("");
+  const [openParameterGroups, setOpenParameterGroups] = useState({ "Riordino automatico": true });
   const fileRef = useRef(null);
   const restoreFileRef = useRef(null);
 
@@ -261,6 +321,17 @@ export default function Parametri() {
   };
 
   const T = importReport?.totali || {};
+  const visibleParameters = rows.filter(p => p.nome !== "GIACENZA_INIZIALE_CONTANTI_VENDING");
+  const groupedNames = new Set(PARAMETER_GROUPS.flatMap(group => group.names));
+  const groups = [
+    ...PARAMETER_GROUPS,
+    { title: "Altri parametri", description: "Impostazioni tecniche meno frequenti.", names: visibleParameters.filter(p => !groupedNames.has(p.nome)).map(p => p.nome) },
+  ];
+  const search = parameterSearch.trim().toLocaleLowerCase("it");
+  const matchingGroups = groups.map(group => ({
+    ...group,
+    parameters: group.names.map(name => visibleParameters.find(p => p.nome === name)).filter(Boolean).filter(p => !search || `${parameterLabel(p)} ${p.descrizione} ${p.nome}`.toLocaleLowerCase("it").includes(search)),
+  })).filter(group => group.parameters.length);
 
   return (
     <Layout title="Parametri di sistema" subtitle="configurazione e manutenzione del gestionale">
@@ -299,6 +370,59 @@ export default function Parametri() {
           </div>
         </div>
       </Card>
+
+      <section aria-labelledby="parameter-settings-title" className="space-y-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <h2 id="parameter-settings-title" className="font-heading text-xl font-black text-slate-900">Impostazioni operative</h2>
+            <p className="mt-1 text-sm text-slate-600">Le modifiche vengono salvate quando esci dal campo.</p>
+          </div>
+          <label className="relative block w-full sm:max-w-xs">
+            <MagnifyingGlass size={18} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+            <span className="sr-only">Cerca impostazione</span>
+            <input type="search" value={parameterSearch} onChange={event => setParameterSearch(event.target.value)} placeholder="Cerca impostazione o codice" className="w-full rounded-md border border-slate-300 py-2 pl-10 pr-3 text-sm" />
+          </label>
+        </div>
+        {matchingGroups.map(group => (
+          <details key={group.title} open={Boolean(search || openParameterGroups[group.title])} onToggle={event => {
+            const isOpen = event.currentTarget.open;
+            if (!search) setOpenParameterGroups(previous => ({ ...previous, [group.title]: isOpen }));
+          }} className="rounded-lg border border-slate-200 bg-white open:shadow-sm">
+            <summary className="cursor-pointer px-5 py-4">
+              <span className="font-heading text-base font-black text-slate-900">{group.title}</span>
+              <span className="ml-2 text-xs font-semibold text-slate-500">{group.parameters.length}</span>
+              <span className="mt-1 block text-sm text-slate-600">{group.description}</span>
+            </summary>
+            <div className="border-t border-slate-200 px-5">
+              {group.parameters.map(p => (
+                <div key={p.nome} data-testid={`param-row-${p.nome}`} className="flex flex-col gap-3 border-b border-slate-100 py-4 last:border-b-0 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+                  <div className="min-w-0">
+                    <label htmlFor={`param-${p.nome}`} className="block text-sm font-bold text-slate-900">{parameterLabel(p)}</label>
+                    <p className="mt-0.5 text-xs leading-relaxed text-slate-600">{p.descrizione}</p>
+                    <span className="mt-1 block font-mono text-[11px] text-slate-400">{p.nome}</span>
+                  </div>
+                  {p.nome === "DATA_APERTURA" ? (
+                    <input id={`param-${p.nome}`} data-testid={`param-input-${p.nome}`} type="date" key={`${p.nome}-${p.valore}`} defaultValue={openingDateToIso(p.valore)} className="w-full shrink-0 rounded-md border border-slate-300 px-3 py-2 text-sm sm:w-44" onBlur={event => {
+                      const value = isoDateToCompactNumber(event.target.value);
+                      if (value !== null && event.target.value !== openingDateToIso(p.valore)) update(p.nome, value);
+                    }} />
+                  ) : ["AUTO_ORDER_3_1_ENABLED", "AUTO_ORDER_WEEKLY_FRIDAY", "AUTO_ORDER_ML_ENABLED"].includes(p.nome) ? (
+                    <select id={`param-${p.nome}`} data-testid={`param-input-${p.nome}`} key={`${p.nome}-${p.valore}`} defaultValue={String(p.valore)} className="w-full shrink-0 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm sm:w-44" onChange={event => update(p.nome, event.target.value)}>
+                      <option value="1">Attivo</option><option value="0">Disattivo</option>
+                    </select>
+                  ) : (
+                    <input id={`param-${p.nome}`} data-testid={`param-input-${p.nome}`} type="number" key={`${p.nome}-${p.valore}`} step="0.01" defaultValue={p.valore} className="w-full shrink-0 rounded-md border border-slate-300 px-3 py-2 text-right font-mono text-sm sm:w-32" onBlur={event => {
+                      const value = Number(event.target.value);
+                      if (event.target.value.trim() && Number.isFinite(value) && value !== Number(p.valore)) update(p.nome, value);
+                    }} />
+                  )}
+                </div>
+              ))}
+            </div>
+          </details>
+        ))}
+        {!matchingGroups.length && <p className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-600">Nessuna impostazione trovata.</p>}
+      </section>
 
       <details className="mb-6">
         <summary className="cursor-pointer rounded-md border border-amber-200 bg-amber-50 p-4 text-sm font-bold text-amber-900">Strumenti di migrazione Excel legacy — apri solo per una procedura autorizzata</summary>
@@ -403,7 +527,9 @@ export default function Parametri() {
       </Card>
       </details>
 
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 mb-6">
+      <details className="mb-6 rounded-lg border border-slate-200 bg-white">
+        <summary className="cursor-pointer px-5 py-4 font-heading text-base font-black text-slate-900">Backup, ripristino e storico import</summary>
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 p-4 pt-0">
         <Card className="p-5">
           <div className="flex items-start justify-between gap-3 mb-4">
             <div>
@@ -489,50 +615,9 @@ export default function Parametri() {
           </div>
         </Card>
       </div>
+      </details>
 
-      <Card className="overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="data-table w-full">
-            <thead><tr><th>Parametro</th><th>Descrizione</th><th className="text-right">Valore</th><th></th></tr></thead>
-            <tbody>
-              {rows.filter(p => p.nome !== "GIACENZA_INIZIALE_CONTANTI_VENDING").map(p => (
-                <tr key={p.nome} data-testid={`param-row-${p.nome}`}>
-                  <td className="font-mono font-semibold">{p.nome}</td>
-                  <td className="text-slate-600">{p.descrizione}</td>
-                  <td className="font-mono text-right">
-                    {p.nome === "DATA_APERTURA" ? (
-                      <input
-                        data-testid={`param-input-${p.nome}`}
-                        type="date"
-                        defaultValue={openingDateToIso(p.valore)}
-                        aria-label="Data apertura attività"
-                        className="border rounded-md px-3 py-1 text-sm font-mono w-40 text-right"
-                        onBlur={(e) => {
-                          const v = isoDateToCompactNumber(e.target.value);
-                          if (v !== null && e.target.value !== openingDateToIso(p.valore)) update(p.nome, v);
-                        }}
-                      />
-                    ) : (
-                      <input
-                        data-testid={`param-input-${p.nome}`}
-                        type="number"
-                        step="0.01"
-                        defaultValue={p.valore}
-                        className="border rounded-md px-3 py-1 text-sm font-mono w-32 text-right"
-                        onBlur={(e) => {
-                          const v = parseFloat(e.target.value);
-                          if (!Number.isNaN(v) && v !== Number(p.valore)) update(p.nome, v);
-                        }}
-                      />
-                    )}
-                  </td>
-                  <td></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </Card>
+
       <ConfirmDialog
         open={Boolean(restoreTarget)}
         title="Ripristinare questo backup?"
