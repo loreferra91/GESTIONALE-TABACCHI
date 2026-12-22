@@ -1067,14 +1067,10 @@ def create_auto_order_router(
             delivery_schedule = comparison.get("delivery_schedule")
             if delivery_schedule:
                 scheduled_date = date.fromisoformat(delivery_schedule["delivery_date"])
-                if effective_delivery and effective_delivery != scheduled_date:
-                    raise HTTPException(
-                        422,
-                        "Consegna non compatibile con la scadenza settimanale: venerdì previsto "
-                        + scheduled_date.isoformat()
-                        + ". Dopo mercoledì ore 11 si passa al venerdì successivo.",
-                    )
-                effective_delivery = scheduled_date
+                # The weekly calendar proposes the ordinary Friday. The supplier
+                # can move a particular delivery (for example around holidays).
+                # Keep the operator's future date when they explicitly provide one.
+                effective_delivery = effective_delivery or scheduled_date
             elif effective_delivery is None:
                 lead_days = int((ao.get("parametri") or {}).get("AUTO_ORDER_LEAD_TIME_GG") or 0)
                 effective_delivery = datetime.now(ROME).date() + timedelta(days=lead_days)

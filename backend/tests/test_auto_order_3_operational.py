@@ -324,8 +324,9 @@ def test_31_end_to_end_shadow_to_confirm_replay_and_server_revalidation(isolated
 
 
 
-def test_friday_calendar_is_enforced_for_31_order_and_saved_without_client_date(isolated_database):
-    """Real route integration: 11:00 cutoff changes supplier arrival, not just UI."""
+@pytest.mark.parametrize("custom_delivery", [False, True])
+def test_friday_calendar_default_or_supplier_override_is_saved(isolated_database, custom_delivery):
+    """The ordinary Friday is a default; a supplier's Thursday is accepted."""
     db = isolated_database
     today = datetime.now(ZoneInfo("Europe/Rome")).date()
 
@@ -362,18 +363,15 @@ def test_friday_calendar_is_enforced_for_31_order_and_saved_without_client_date(
             righe=[AutoOrderRigaIn(codice="P", quantita=int(row["quantita_suggerita"]))],
             idempotency_key="friday-auto-date",
         )
-        wrong_friday = date.fromisoformat(expected) + timedelta(days=7)
-        wrong = body.model_copy(update={"idempotency_key": "wrong-week",
-            "data_consegna_prevista": wrong_friday})
-        with pytest.raises(HTTPException) as invalid:
-            await server.conferma_auto_order(wrong)
-        assert invalid.value.status_code == 422
+        selected_date = (date.fromisoformat(expected) - timedelta(days=1)).isoformat() if custom_delivery else expected
+        if custom_delivery:
+            body = body.model_copy(update={"data_consegna_prevista": date.fromisoformat(selected_date)})
         saved = await server.conferma_auto_order(body)
         assert saved["policy_version"] == POLICY_31
-        assert saved["data_consegna_prevista"] == expected
+        assert saved["data_consegna_prevista"] == selected_date
         assert saved["calendario_consegne"]["cutoff_local_time"] == "11:00"
         line = await db.ordini_fornitore_righe.find_one({"batch_key": saved["batch_key"]})
-        assert line["data_consegna_prevista"] == expected
+        assert line["data_consegna_prevista"] == selected_date
         return saved
 
     result = asyncio.run(exercise())
