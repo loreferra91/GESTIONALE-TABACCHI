@@ -562,7 +562,7 @@ export default function AutoOrder() {
         <p className="mt-1 text-sm text-slate-600">Il confronto 3.1 usa le vendite registrate, le scorte reali, le consegne e le ricariche vending. Il periodo impostato parte dalla consegna prevista. Il modello ML può proporre quantità solo dopo un backtest favorevole. Le conferme vengono ricalcolate dal backend. Nessun acquisto è automatico.</p>
         {comparison?.delivery_schedule && <div data-testid="ao-friday-schedule" className="mt-2 rounded border border-sky-200 bg-sky-50 p-3 text-sm text-slate-800">
           <p><b>Ordine settimanale tabacchi:</b> preferibilmente lunedì, entro mercoledì alle <b>11:00</b> (ora italiana) per ricevere venerdì della stessa settimana.</p>
-          <p>Prossima consegna ammissibile: <b>{comparison.delivery_schedule.delivery_date}</b>. Termine ultimo per questa consegna: <b>{new Date(comparison.delivery_schedule.cutoff_datetime).toLocaleString("it-IT", { timeZone: "Europe/Rome" })}</b>.</p>
+          <p>Consegna ordinaria proposta: <b>{comparison.delivery_schedule.delivery_date}</b>. Termine ultimo per questa consegna: <b>{new Date(comparison.delivery_schedule.cutoff_datetime).toLocaleString("it-IT", { timeZone: "Europe/Rome" })}</b>.</p>
           {comparison.delivery_schedule.late_for_this_friday && <p className="font-semibold text-amber-800">Scadenza della settimana superata: la previsione considera il venerdì successivo.</p>}
           <p className="text-xs text-slate-600">Il calendario considera la regola ordinaria, non festività o chiusure straordinarie del fornitore. Non indica un'ora effettiva di consegna.</p>
         </div>}
@@ -710,8 +710,9 @@ export default function AutoOrder() {
         </div>}
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
           <label className="text-sm">Fornitore <input value={supplierName} onChange={event => setSupplierName(event.target.value)} maxLength={120} placeholder="Nome fornitore (facoltativo)" className="mt-1 w-full rounded border px-2 py-1" /></label>
-          <label className="text-sm">Consegna prevista <input type="date" value={expectedDelivery} readOnly={orderPolicy === "AUTO_ORDER_3_1" && Boolean(comparison?.delivery_schedule)} onChange={event => setExpectedDelivery(event.target.value)} className="mt-1 w-full rounded border px-2 py-1" /></label>
+          <label className="text-sm">Consegna prevista <input type="date" value={expectedDelivery} onChange={event => setExpectedDelivery(event.target.value)} className="mt-1 w-full rounded border px-2 py-1" /></label>
         </div>
+        {orderPolicy === "AUTO_ORDER_3_1" && comparison?.delivery_schedule && <p className="mt-2 text-sm text-slate-600">Il calendario propone {receiptDateLabel(comparison.delivery_schedule.delivery_date)}. Se il fornitore anticipa o rinvia la consegna, scegli qui la data comunicata.{expectedDelivery && expectedDelivery !== comparison.delivery_schedule.delivery_date ? " Le quantità proposte restano calcolate sulla data ordinaria." : ""}</p>}
         {data?.data_quality === "DATI_PARZIALI" && <div className="mt-3 rounded border border-amber-300 bg-amber-50 p-3 text-sm">
           <p className="font-semibold">Fonti parziali: verifica i dati prima dell’ordine.</p>
           <label className="mt-2 flex items-center gap-2"><input type="checkbox" checked={acknowledgePartial} onChange={event => setAcknowledgePartial(event.target.checked)} /> Confermo di aver verificato le fonti</label>

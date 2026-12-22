@@ -648,7 +648,7 @@ test("2.0 resta iniziale e 3.1 con lead fisso mostra la consegna prevista", asyn
 });
 
 
-test("calendario venerdì: mostra mercoledì 11 come cutoff e usa data consegna ammessa", async () => {
+test("calendario venerdì: permette di anticipare a giovedì la data di consegna", async () => {
   const forecast = {
     mode: "CONFRONTO_SENZA_CONFERMA",
     operational_ready: true,
@@ -684,12 +684,15 @@ test("calendario venerdì: mostra mercoledì 11 come cutoff e usa data consegna 
   const deliveryInput = [...container.querySelectorAll('input[type="date"]')]
     .find(element => element.value === "2026-11-13");
   expect(deliveryInput).toBeDefined();
-  expect(deliveryInput.readOnly).toBe(true);
+  expect(deliveryInput.readOnly).toBe(false);
+  await write(deliveryInput, "2026-11-12");
+  expect(deliveryInput.value).toBe("2026-11-12");
+  expect(container.textContent).toContain("Le quantità proposte restano calcolate sulla data ordinaria.");
   const submit = [...container.querySelectorAll("button")].find(button => button.textContent === "Crea ordine fornitore");
   await act(async () => submit.click());
   expect(api.post).toHaveBeenCalledWith("/auto-order/conferma", expect.objectContaining({
     policy_version: "AUTO_ORDER_3_1",
-    data_consegna_prevista: "2026-11-13",
+    data_consegna_prevista: "2026-11-12",
     policy_snapshot_key: "auto-order-3-1:schedule-snapshot",
   }));
 });
