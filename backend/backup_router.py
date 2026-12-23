@@ -18,7 +18,7 @@ from pymongo.errors import DuplicateKeyError
 
 
 BACKUP_COLLECTIONS = [
-    "prodotti", "listino_adm", "vending", "storico_ordini", "parametri",
+    "prodotti", "listino_adm", "vending", "vending_images", "storico_ordini", "parametri",
     "db_storico_vend", "db_storico_vending_ext", "vendite",
     "vendite_storni", "vendite_bulk_imports", "cassa_rapida_batches", "versamenti", "prelievi_vending",
     "scontrini_vending", "cassa_vending_stato", "vending_accounting_snapshots",
@@ -34,7 +34,7 @@ MAX_BACKUP_FILE_BYTES = 100 * 1024 * 1024
 BACKUP_WRITE_GATE_ID = "backup-write-gate"
 BACKUP_GATE_LEASE = timedelta(hours=6)
 OPTIONAL_BACKUP_COLLECTIONS = {
-    "vendite_storni", "vendite_bulk_imports", "cassa_rapida_batches", "vending_operations",
+    "vendite_storni", "vendite_bulk_imports", "cassa_rapida_batches", "vending_operations", "vending_images",
     "scontrini_vending", "cassa_vending_stato",
     "vending_accounting_snapshots", "vending_accounting_state",
     "vending_accounting_events", "accounting_baselines", "anomalie_ignorate", "smart_venue",

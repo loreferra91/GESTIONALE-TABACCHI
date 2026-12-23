@@ -4,7 +4,7 @@ import { api, API, apiErrorMessage } from "../lib/api";
 import { Card, Badge, KpiCard } from "../components/UI";
 import { useSortSearch, Th, SearchBar } from "../lib/tableHooks";
 import { toast } from "sonner";
-import { CheckCircle, FloppyDisk, Plus, Printer } from "@phosphor-icons/react";
+import { Camera, CheckCircle, FloppyDisk, Plus, Printer, X } from "@phosphor-icons/react";
 import ConfirmDialog from "../components/ConfirmDialog";
 import { clearIdempotencyKey, idempotencyKeyFor } from "../lib/idempotency";
 
@@ -15,6 +15,29 @@ const EMPTY_VENDING_FORM = {
   soglia_minima: "2",
   giacenza_iniziale: "0",
 };
+
+async function prepareVendingImage(file) {
+  if (!file.type.startsWith("image/")) throw new Error("Seleziona un'immagine");
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.src = objectUrl;
+    await image.decode();
+    const scale = Math.min(1, 360 / Math.max(image.naturalWidth, image.naturalHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.82));
+    if (!blob || blob.size > 250_000) throw new Error("Immagine troppo grande");
+    return blob;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
 
 export default function Vending() {
   const [allRows, setAllRows] = useState([]);
@@ -29,6 +52,7 @@ export default function Vending() {
   const [creating, setCreating] = useState(false);
   const [productQuery, setProductQuery] = useState("");
   const [newVending, setNewVending] = useState(EMPTY_VENDING_FORM);
+  const [uploadingImage, setUploadingImage] = useState(null);
 
   const load = async () => {
     try {
@@ -43,6 +67,40 @@ export default function Vending() {
     }
   };
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const uploadImage = async (code, file) => {
+    if (!file) return;
+    setUploadingImage(code);
+    try {
+      const prepared = await prepareVendingImage(file);
+      const form = new FormData();
+      form.append("file", prepared, `${code}.jpg`);
+      const response = await api.put(`/vending/immagini/${encodeURIComponent(code)}`, form);
+      setAllRows(current => current.map(row => row.codice === code
+        ? { ...row, immagine_versione: response.data.immagine_versione }
+        : row));
+      toast.success(`Immagine aggiornata per ${code}`);
+    } catch (err) {
+      toast.error(err.response ? apiErrorMessage(err, "Impossibile salvare l'immagine") : err.message);
+    } finally {
+      setUploadingImage(null);
+    }
+  };
+
+  const removeImage = async code => {
+    setUploadingImage(code);
+    try {
+      await api.delete(`/vending/immagini/${encodeURIComponent(code)}`);
+      setAllRows(current => current.map(row => row.codice === code
+        ? { ...row, immagine_versione: null }
+        : row));
+      toast.success(`Immagine rimossa per ${code}`);
+    } catch (err) {
+      toast.error(apiErrorMessage(err, "Impossibile rimuovere l'immagine"));
+    } finally {
+      setUploadingImage(null);
+    }
+  };
 
   const { rows, sortKey, sortDir, toggle, query, setQuery } = useSortSearch(allRows, {
     initial: "colonna", dir: "asc",
@@ -274,20 +332,48 @@ export default function Vending() {
         <KpiCard label="Pezzi da caricare" value={totDaCaricare} />
       </div>
 
+      <p className="mb-2 text-xs text-slate-500">Usa l'icona della fotocamera su una colonna per aggiungere o sostituire la foto del prodotto.</p>
       <div className="grid grid-cols-4 md:grid-cols-6 lg:grid-cols-8 2xl:grid-cols-12 gap-2 mb-8">
         {allRows.map(r => (
-          <button
+          <div
             key={r.colonna}
             data-testid={`vending-cell-${r.colonna}`}
-            onClick={() => rica(r)}
-            disabled={!r.proposta}
-            className={`aspect-square flex flex-col items-center justify-center border rounded-md p-1 transition-transform enabled:hover:scale-[1.03] disabled:cursor-default ${cellTone(r)}`}
-            title={`${r.codice} · ${r.descrizione}\nVending ${r.giacenza}/${r.capacita_max} · magazzino ${r.giacenza_magazzino}`}
+            className={`relative aspect-square border rounded-md transition-transform hover:scale-[1.03] ${cellTone(r)}`}
           >
-            <div className="font-mono font-bold text-xs">{r.colonna}</div>
-            <div className="font-mono text-[10px] mt-1">{r.giacenza}/{r.capacita_max}</div>
-            {r.proposta > 0 && <div className="text-[9px] text-red-600 font-bold mt-1">+{r.proposta}</div>}
-          </button>
+            <button
+              onClick={() => rica(r)}
+              disabled={!r.proposta || uploadingImage === r.codice}
+              className="flex h-full w-full flex-col items-center justify-between p-1.5 disabled:cursor-default"
+              title={`${r.codice} · ${r.descrizione}\nVending ${r.giacenza}/${r.capacita_max} · magazzino ${r.giacenza_magazzino}`}
+              aria-label={`${r.colonna}: ${r.descrizione}, vending ${r.giacenza} su ${r.capacita_max}`}
+            >
+              <span className="font-mono font-bold text-xs">{r.colonna}</span>
+              {r.immagine_versione ? (
+                <img
+                  src={`${API}/vending/immagini/${encodeURIComponent(r.codice)}?v=${encodeURIComponent(r.immagine_versione)}`}
+                  alt={r.descrizione}
+                  loading="lazy"
+                  className="min-h-0 max-h-[58%] max-w-[85%] object-contain"
+                />
+              ) : (
+                <span className="line-clamp-2 px-1 text-center text-[10px] leading-tight text-slate-500">{r.descrizione}</span>
+              )}
+              <span className="font-mono text-[10px]">{r.giacenza}/{r.capacita_max}{r.proposta > 0 && <span className="ml-1 font-bold text-red-600">+{r.proposta}</span>}</span>
+            </button>
+            <label
+              htmlFor={`vending-image-${r.colonna}`}
+              title={`Carica immagine per ${r.descrizione}`}
+              className="absolute bottom-1 right-1 cursor-pointer rounded bg-white/80 p-0.5 text-slate-600 hover:bg-white"
+            >
+              <Camera size={14} weight="bold" />
+              <span className="sr-only">Carica immagine per {r.descrizione}</span>
+            </label>
+            <input id={`vending-image-${r.colonna}`} type="file" accept="image/*" className="sr-only" disabled={uploadingImage === r.codice}
+              onChange={event => { uploadImage(r.codice, event.target.files?.[0]); event.target.value = ""; }} />
+            {r.immagine_versione && <button type="button" onClick={() => removeImage(r.codice)} disabled={uploadingImage === r.codice}
+              aria-label={`Rimuovi immagine di ${r.descrizione}`} title="Rimuovi immagine"
+              className="absolute bottom-1 left-1 rounded bg-white/80 p-0.5 text-slate-600 hover:bg-white"><X size={12} weight="bold" /></button>}
+          </div>
         ))}
       </div>
 
