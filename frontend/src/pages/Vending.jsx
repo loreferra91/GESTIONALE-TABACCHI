@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { Camera, CheckCircle, FloppyDisk, Plus, Printer, X } from "@phosphor-icons/react";
 import ConfirmDialog from "../components/ConfirmDialog";
 import { clearIdempotencyKey, idempotencyKeyFor } from "../lib/idempotency";
+import vendingPackImages from "../data/vendingPackImages.json";
 
 const EMPTY_VENDING_FORM = {
   colonna: "",
@@ -37,6 +38,12 @@ async function prepareVendingImage(file) {
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
+}
+
+function vendingImageUrl(row) {
+  return row.immagine_versione
+    ? `${API}/vending/immagini/${encodeURIComponent(row.codice)}?v=${encodeURIComponent(row.immagine_versione)}`
+    : vendingPackImages[row.codice];
 }
 
 export default function Vending() {
@@ -94,7 +101,7 @@ export default function Vending() {
       setAllRows(current => current.map(row => row.codice === code
         ? { ...row, immagine_versione: null }
         : row));
-      toast.success(`Immagine rimossa per ${code}`);
+      toast.success(vendingPackImages[code] ? `Foto iniziale ripristinata per ${code}` : `Immagine rimossa per ${code}`);
     } catch (err) {
       toast.error(apiErrorMessage(err, "Impossibile rimuovere l'immagine"));
     } finally {
@@ -332,7 +339,7 @@ export default function Vending() {
         <KpiCard label="Pezzi da caricare" value={totDaCaricare} />
       </div>
 
-      <p className="mb-2 text-xs text-slate-500">Usa l'icona della fotocamera su una colonna per aggiungere o sostituire la foto del prodotto.</p>
+      <p className="mb-2 text-xs text-slate-500">Le foto dei pacchetti sono associate al codice prodotto. Usa la fotocamera per sostituirne una.</p>
       <div className="grid grid-cols-4 md:grid-cols-6 lg:grid-cols-8 2xl:grid-cols-12 gap-2 mb-8">
         {allRows.map(r => (
           <div
@@ -348,9 +355,9 @@ export default function Vending() {
               aria-label={`${r.colonna}: ${r.descrizione}, vending ${r.giacenza} su ${r.capacita_max}`}
             >
               <span className="font-mono font-bold text-xs">{r.colonna}</span>
-              {r.immagine_versione ? (
+              {vendingImageUrl(r) ? (
                 <img
-                  src={`${API}/vending/immagini/${encodeURIComponent(r.codice)}?v=${encodeURIComponent(r.immagine_versione)}`}
+                  src={vendingImageUrl(r)}
                   alt={r.descrizione}
                   loading="lazy"
                   className="min-h-0 max-h-[58%] max-w-[85%] object-contain"
@@ -371,7 +378,8 @@ export default function Vending() {
             <input id={`vending-image-${r.colonna}`} type="file" accept="image/*" className="sr-only" disabled={uploadingImage === r.codice}
               onChange={event => { uploadImage(r.codice, event.target.files?.[0]); event.target.value = ""; }} />
             {r.immagine_versione && <button type="button" onClick={() => removeImage(r.codice)} disabled={uploadingImage === r.codice}
-              aria-label={`Rimuovi immagine di ${r.descrizione}`} title="Rimuovi immagine"
+              aria-label={`${vendingPackImages[r.codice] ? "Ripristina foto iniziale" : "Rimuovi immagine"} di ${r.descrizione}`}
+              title={vendingPackImages[r.codice] ? "Ripristina foto iniziale" : "Rimuovi immagine"}
               className="absolute bottom-1 left-1 rounded bg-white/80 p-0.5 text-slate-600 hover:bg-white"><X size={12} weight="bold" /></button>}
           </div>
         ))}
