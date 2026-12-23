@@ -26,6 +26,10 @@ Use one directive per entry:
 
 - Always assign specialized sector subagents to fix issues found in a comprehensive Gestionale review, with distinct ownership and integrated verification.
 
+<!-- observed: 2026-12-23 | status: active -->
+
+- Always use specialized subagents when researching or implementing Gestionale forecasting strategies, with an independent check of the combined result.
+
 ## Related
 
 - [Agent workspace](/concepts/agent-workspace)

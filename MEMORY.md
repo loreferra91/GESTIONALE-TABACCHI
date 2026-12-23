@@ -2,6 +2,37 @@
 
 ## Gestionale Tabacchi
 
+- Il 2026-12-23 l'operatore ha confermato il ciclo normale tabacchi: ordine
+  mercoledì prima delle 11:00, consegna venerdì. Il calendario già presente
+  in `auto_order_supplier_schedule.py` lo rappresenta (lead 2 giorni,
+  revisione settimanale 7 giorni, protezione 9 giorni), ma nel backup del
+  23 dicembre `AUTO_ORDER_WEEKLY_FRIDAY`, lead time e review period sono
+  ancora a zero/disattivi. La ricerca offline H9, con input disponibili al
+  cutoff e domanda da domani per 9 giorni, migliora il MAE 19,61% nella
+  prima finestra ma solo 3,49% nella seconda, con frequenza di sottostima
+  peggiore; non autorizza il flag ML né un cambio automatico degli ordini.
+  Nei 8 mercoledì storici dal 21 ottobre al 9 dicembre, 136 vendite CSV
+  mancanti a mezzanotte risultavano tutte importate prima delle 11:00.
+  Il programma locale `scripts/ml_weekly_shadow.py` congela previsioni H9 da
+  backup di mercoledì prima delle 11 e le valuta dopo 10 giorni completi di
+  assestamento; il digest dello snapshot va testimoniato con timestamp
+  indipendente prima dei risultati per avere prova prospettica verificabile.
+
+- Dal 2026-12-23 le previsioni ML Auto-Order restano disattivate: la ricerca
+  offline sul backup del 23 dicembre, con vendite CSV riconciliate e input
+  disponibili alla data di ogni previsione, non raggiunge il criterio di
+  MAE almeno 10% migliore senza più sottostime. Il candidato a 3 giorni
+  migliora solo 1,58% in validazione e aumenta i pezzi sottostimati; il
+  migliore fra 11 candidati che rispetta entrambi i vincoli migliora 3,13%.
+  Il 56,9% dei pezzi nella finestra apparteneva a 33 prodotti inizialmente
+  esclusi per copie CSV storiche, ora riconciliati nel laboratorio. Gli
+  import CSV arrivano spesso dopo la vendita (p95 tre giorni) e il registro
+  continuo delle scorte parte dall'8 dicembre. I programmi locali, i report
+  e il protocollo prospettico sono in `scripts/ml_*` e
+  `docs/ML_FORECAST_PROMOTION.md`; nessun parametro o percorso produttivo è
+  stato cambiato. Due finestre di 14 giorni interamente nuove più 10 giorni
+  di assestamento richiedono un backup non prima del 31 gennaio 2027.
+
 - Dal 2026-11-09 Auto-Order 2.0 è in sviluppo sul branch `feature/auto-order-2`
   (base `6fc9ca1`), senza deploy o merge in `main`. Le vendite Excel prive di
   ID evento/canale non vengono sommate alle vendite app sovrapposte; i giorni
