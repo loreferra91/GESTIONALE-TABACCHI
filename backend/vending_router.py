@@ -1,5 +1,6 @@
 """Vending column catalogue, availability proposals, and manual corrections."""
 import asyncio
+import base64
 from datetime import datetime, timezone
 import hashlib
 import io
@@ -8,8 +9,8 @@ import re
 import uuid
 from typing import Any, Dict
 
-from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from pymongo.errors import DuplicateKeyError
 
@@ -187,13 +188,15 @@ def create_vending_router(
     @router.get("/vending")
     async def list_vending():
         database = get_database()
-        documents, products, params = await asyncio.gather(
+        documents, products, params, images = await asyncio.gather(
             database.vending.find({}, {"_id": 0}).sort("colonna", 1).to_list(500),
             database.prodotti.find(
                 {}, {"_id": 0, "codice": 1, "giacenza_negozio": 1}
             ).to_list(5000),
             get_params(),
+            database.vending_images.find({}, {"_id": 0, "codice": 1, "updated_at": 1}).to_list(5000),
         )
+        image_versions = {image["codice"]: image["updated_at"] for image in images}
         reserve = max(
             0,
             int(param_value(params, "SCORTA_MINIMA_NEGOZIO_VENDING", 2)),
@@ -241,6 +244,7 @@ def create_vending_router(
             else:
                 outcome = "OK"
             document.update({
+                "immagine_versione": image_versions.get(code),
                 "giacenza_magazzino": available,
                 "scorta_minima_negozio": reserve,
                 "giacenza_caricabile": total_loadable,
@@ -250,6 +254,56 @@ def create_vending_router(
             })
             output.append(document)
         return output
+
+    @router.get("/vending/immagini/{code}")
+    async def get_vending_image(code: str):
+        image = await get_database().vending_images.find_one(
+            {"codice": product_code_text(code)}, {"_id": 0, "data": 1, "media_type": 1}
+        )
+        if not image:
+            raise HTTPException(404, "Immagine non trovata")
+        return Response(
+            content=base64.b64decode(image["data"]),
+            media_type=image["media_type"],
+            headers={"Cache-Control": "private, max-age=31536000, immutable"},
+        )
+
+    @router.put("/vending/immagini/{code}")
+    async def put_vending_image(code: str, file: UploadFile = File(...)):
+        code = product_code_text(code)
+        database = get_database()
+        if not await database.prodotti.find_one({"codice": code}, {"_id": 1}):
+            raise HTTPException(404, "Prodotto non trovato")
+        content = await file.read(250_001)
+        if not content or len(content) > 250_000 or await file.read(1):
+            raise HTTPException(413, "Immagine troppo grande (massimo 250 KB)")
+        signatures = (
+            (b"\xff\xd8\xff", "image/jpeg"),
+            (b"\x89PNG\r\n\x1a\n", "image/png"),
+            (b"RIFF", "image/webp"),
+        )
+        media_type = next((kind for signature, kind in signatures if content.startswith(signature)), None)
+        if media_type == "image/webp" and content[8:12] != b"WEBP":
+            media_type = None
+        if media_type is None:
+            raise HTTPException(422, "Usa un'immagine JPEG, PNG o WebP")
+        updated_at = datetime.now(timezone.utc).isoformat()
+        await database.vending_images.update_one(
+            {"codice": code},
+            {"$set": {
+                "codice": code,
+                "data": base64.b64encode(content).decode("ascii"),
+                "media_type": media_type,
+                "updated_at": updated_at,
+            }},
+            upsert=True,
+        )
+        return {"codice": code, "immagine_versione": updated_at}
+
+    @router.delete("/vending/immagini/{code}")
+    async def delete_vending_image(code: str):
+        await get_database().vending_images.delete_one({"codice": product_code_text(code)})
+        return {"ok": True}
 
     async def sync_product_vending_stock(code: str, session=None) -> None:
         if not code:

@@ -13,7 +13,7 @@ import sys
 
 # These are the source-of-truth v1 backup collection names in backup_router.py.
 BACKUP_COLLECTIONS = (
-    "prodotti", "listino_adm", "vending", "storico_ordini", "parametri",
+    "prodotti", "listino_adm", "vending", "vending_images", "storico_ordini", "parametri",
     "db_storico_vend", "db_storico_vending_ext", "vendite", "vendite_storni",
     "vendite_bulk_imports", "cassa_rapida_batches", "versamenti", "prelievi_vending",
     "scontrini_vending", "cassa_vending_stato", "vending_accounting_snapshots",
@@ -25,7 +25,7 @@ BACKUP_COLLECTIONS = (
     "rettifiche_venduti", "reconciliation_cases", "audit_events", "inventory_movements",
 )
 OPTIONAL_COLLECTIONS = frozenset((
-    "vendite_storni", "vendite_bulk_imports", "cassa_rapida_batches", "vending_operations",
+    "vendite_storni", "vendite_bulk_imports", "cassa_rapida_batches", "vending_operations", "vending_images",
     "scontrini_vending", "cassa_vending_stato", "vending_accounting_snapshots",
     "vending_accounting_state", "vending_accounting_events",
     "accounting_baselines", "anomalie_ignorate", "smart_venue",
@@ -33,7 +33,7 @@ OPTIONAL_COLLECTIONS = frozenset((
     "ricezioni_merce", "rettifiche_inventario", "rettifiche_venduti",
     "reconciliation_cases", "audit_events", "auto_order_import_state", "inventory_movements",
 ))
-MAX_BACKUP_BYTES = 20 * 1024 * 1024
+MAX_BACKUP_BYTES = 100 * 1024 * 1024
 
 
 class BackupValidationError(ValueError):
@@ -44,7 +44,7 @@ def inspect_export(path: Path) -> dict:
     if path.is_symlink() or not path.is_file() or path.suffix.lower() != ".json":
         raise BackupValidationError("Expected a regular downloaded .json backup")
     if not 0 < path.stat().st_size <= MAX_BACKUP_BYTES:
-        raise BackupValidationError("Backup size outside supported 20 MiB limit")
+        raise BackupValidationError("Backup size outside supported 100 MiB limit")
     file_bytes = path.read_bytes()
     try:
         payload = json.loads(file_bytes)

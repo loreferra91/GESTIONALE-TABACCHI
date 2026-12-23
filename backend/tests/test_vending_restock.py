@@ -1,10 +1,11 @@
 import asyncio
+from io import BytesIO
 import os
 from types import SimpleNamespace
 
 import openpyxl
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, UploadFile
 from mongomock_motor import AsyncMongoMockClient
 
 os.environ.setdefault("MONGO_URL", "mongodb://127.0.0.1:27017")
@@ -110,9 +111,34 @@ def fake_db(vending, prodotti, reserve=2):
     database = AsyncMongoMockClient()["vending_test"]
     return SimpleNamespace(
         vending=vending, prodotti=prodotti, parametri=parametri,
+        vending_images=FakeListCollection([]),
         vending_operations=database.vending_operations,
         inventory_movements=database.inventory_movements,
     )
+
+
+def test_vending_image_is_shared_by_product_code(monkeypatch):
+    database = AsyncMongoMockClient()["vending_image_test"]
+    monkeypatch.setattr(server, "db", database)
+    put_image = next(route.endpoint for route in server.api.routes
+                     if route.path == "/api/vending/immagini/{code}" and "PUT" in route.methods)
+    get_image = next(route.endpoint for route in server.api.routes
+                     if route.path == "/api/vending/immagini/{code}" and "GET" in route.methods)
+
+    async def scenario():
+        await database.prodotti.insert_one({"codice": "AMMS123"})
+        for column in ("A01", "A02"):
+            await database.vending.insert_one({"colonna": column, "codice": "AMMS123", "giacenza": 0})
+        uploaded = await put_image("AMMS123", UploadFile(file=BytesIO(b"\xff\xd8\xffimage"), filename="pack.jpg"))
+        rows = await server.list_vending()
+        response = await get_image("AMMS123")
+        return uploaded, rows, response
+
+    uploaded, rows, response = asyncio.run(scenario())
+    assert uploaded["immagine_versione"]
+    assert all(row["immagine_versione"] == uploaded["immagine_versione"] for row in rows)
+    assert response.body == b"\xff\xd8\xffimage"
+    assert response.media_type == "image/jpeg"
 
 
 def restock_body(quantity, suffix="default"):
