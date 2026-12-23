@@ -17,10 +17,14 @@ un successo sulla domanda cumulata non autorizza da solo quel flag.
 - `AUTO_ORDER_WEEKLY_FRIDAY=0`, `AUTO_ORDER_LEAD_TIME_GG=0` e
   `AUTO_ORDER_REVIEW_PERIOD_GG=0`. Il simulatore non applica quindi ancora
   il ciclo operativo confermato dall'utente: **ordine entro mercoledì alle
-  11:00, consegna venerdì**. Per un ordine del mercoledì in orario, la
-  consegna è due giorni dopo e la revisione torna dopo sette giorni:
-  l'orizzonte principale di protezione è **9 giorni**. Oltre il cutoff,
-  la consegna può slittare e l'orizzonte va ricalcolato dal calendario.
+  11:00, consegna venerdì della stessa settimana**. Per un ordine del
+  mercoledì 3 in orario, la consegna ordinaria è venerdì 5 (+2);
+  la revisione torna dopo sette giorni. Il periodo di protezione principale
+  termina venerdì 12 (+9): è **H9**, non la data prevista di arrivo della
+  merce del 3. Una consegna eccezionale venerdì 12 riguarda quell'ordine;
+  se comunicata venerdì 5, richiede una nuova pianificazione con la scorta
+  aggiornata. Solo se il lead time di nove giorni persiste anche per gli
+  ordini successivi, `9 + 7 = H16` descrive un periodo di protezione.
 - Ci sono sette ordini fornitore, dei quali tre risultano ricevuti, e sette
   registrazioni di ricezione merce, tutte di venerdì. Sono troppo poche
   per stimare l'affidabilità della consegna o i ritardi; le date
@@ -41,9 +45,10 @@ un successo sulla domanda cumulata non autorizza da solo quel flag.
 1. Per ogni data di decisione `t`, fissare prima il canale, le referenze
    ammissibili, il calendario fornitore e l'orizzonte `H = lead time +
    intervallo di revisione`. L'orizzonte operativo principale è **9 giorni**
-   se l'ordine parte mercoledì entro le 11:00 e arriva venerdì. Valutare
-   7 e 14 giorni solo come **scenari di ricerca**; includere una
-   sensibilità per consegne in ritardo.
+   se l'ordine parte mercoledì entro le 11:00 e arriva venerdì della stessa
+   settimana. Valutare 7 e 14 giorni solo come **scenari di ricerca**;
+   H16 è uno stress test di ritardo persistente, non la conseguenza
+   automatica di una singola consegna differita.
 2. Costruire le feature con vendite aventi `created_at` e eventi CSV con
    `first_seen_at` anteriori a `t`. Riconciliare le copie CSV con la procedura
    già usata dal gestionale. Lasciare assestare gli import tardivi prima di
@@ -94,7 +99,7 @@ pesi mostrare un confronto per metrica senza sommarle arbitrariamente.
 ## Soglia e integrazione
 
 La prima verifica offline sul backup del 23 dicembre usa scenari da 7 e 14
-giorni e il ciclo mercoledì→venerdì da 9 giorni, con target `t+1..t+H`.
+giorni e il periodo di protezione del ciclo settimanale da 9 giorni, con target `t+1..t+H`.
 Le coppie baseline/candidato sono abbinate e le date target di validazione
 e prova finale non si sovrappongono fra le due fasi. I risultati restano
 esplorativi perché le origini entro una fase condividono molti giorni di
@@ -119,7 +124,8 @@ reale. I numeri sono nel report locale `local_analysis/ml_horizon_2026-12-23.jso
 prodotto/canale. Il file va tenuto in `local_analysis/` (ignorata da Git);
 contiene codici prodotto e viene creato con permessi privati. Il programma
 confronta poi quelle previsioni con le vendite da giovedì al venerdì della
-settimana successiva, solo dopo dieci giorni completi di assestamento degli
+settimana successiva (periodo di protezione H9, mentre la consegna ordinaria
+è il venerdì della stessa settimana), solo dopo dieci giorni completi di assestamento degli
 import CSV. Ripetere per più mercoledì: una singola decisione non certifica
 un vantaggio.
 
@@ -130,6 +136,12 @@ python3 scripts/ml_weekly_shadow.py score local_analysis/shadow-YYYY-MM-DD.json 
   /percorso/backup-successivo.json \
   --output local_analysis/shadow-score-YYYY-MM-DD.json
 ```
+
+Un secondo snapshot opzionale `--hypothetical-next-friday-delay` congela H16
+come stress test di ritardi persistenti prima di conoscere gli esiti. Non
+registra una data di consegna promessa. Se il ritardo del singolo ordine viene
+comunicato il venerdì, serve una ripianificazione in quel momento basata sulle
+scorte effettive e sulla nuova data di arrivo, separata dalla prova mercoledì.
 
 Il checksum interno rileva modifiche accidentali, ma da solo non prova che
 la previsione esistesse prima delle vendite. Per una prova prospettica

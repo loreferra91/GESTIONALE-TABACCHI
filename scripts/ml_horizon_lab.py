@@ -1,4 +1,4 @@
-"""Offline as-of forecast comparison for hypothetical 7/14-day order horizons.
+"""Offline as-of forecast comparison for demand protection horizons.
 
 Targets in validation and holdout do not share calendar days. No operational
 order quantity or stockout is inferred from this demand-only experiment.
@@ -22,6 +22,28 @@ from scripts.verify_backup_export import inspect_export
 
 
 ROME = ZoneInfo("Europe/Rome")
+WEEKLY_LEAD_DAYS = {9: 2, 16: 9}
+WEEKLY_REVIEW_DAYS = 7
+
+
+def weekly_cycle(origin: date, horizon: int) -> dict:
+    """Dates for a timely Wednesday order, separate from demand protection."""
+    if origin.weekday() != 2 or horizon not in WEEKLY_LEAD_DAYS:
+        raise ValueError("Expected a Wednesday origin and a declared weekly scenario")
+    lead = WEEKLY_LEAD_DAYS[horizon]
+    return {
+        "order_date": origin.isoformat(),
+        "assumed_delivery_date": (origin + timedelta(days=lead)).isoformat(),
+        "order_to_delivery_days": lead,
+        "review_period_days": WEEKLY_REVIEW_DAYS,
+        "protection_horizon_days": lead + WEEKLY_REVIEW_DAYS,
+        "next_review_date": (origin + timedelta(days=WEEKLY_REVIEW_DAYS)).isoformat(),
+        "next_assumed_delivery_date": (origin + timedelta(days=lead + WEEKLY_REVIEW_DAYS)).isoformat(),
+        "arrival_assumption": ("ordinary_same_week_friday" if horizon == 9
+                               else "persistent_one_week_delay_stress_counterfactual"),
+        "lead_assumed_for_subsequent_orders": lead,
+        "delay_notice_on_friday_modeled": False,
+    }
 
 
 def asof_before_cutoff(collections: dict, origin: date, hour: int = 11) -> dict:
@@ -66,7 +88,7 @@ def origin_windows(target_end: date, horizon: int, origins_per_window: int = 7) 
 def wednesday_windows(target_end: date, horizon: int = 9,
                       origins_per_window: int = 2) -> dict:
     """Use Wednesday decisions with nonoverlapping stage target calendars."""
-    if horizon != 9 or origins_per_window < 1:
+    if horizon not in WEEKLY_LEAD_DAYS or origins_per_window < 1:
         raise ValueError("Invalid weekly decision schedule")
     last_possible = target_end - timedelta(days=horizon)
     holdout_last = last_possible - timedelta(days=(last_possible.weekday() - 2) % 7)
@@ -98,7 +120,7 @@ def _stage(collections: dict, cohort: list[tuple[str, str]], truth: dict,
     channels = {channel: {name: [] for name in models} for channel in ("NEGOZIO", "VENDING")}
     for origin in origins:
         available_sources = (asof_before_cutoff(collections, origin)
-                             if horizon == 9 else asof_collections(collections, origin))
+                             if horizon in WEEKLY_LEAD_DAYS else asof_collections(collections, origin))
         known, evidence, reconciliation = reconciled_sales(
             available_sources, origin - timedelta(days=1),
         )
@@ -136,11 +158,11 @@ def _channels_safe(stage: dict, selected: str) -> bool:
 
 def evaluate(collections: dict, *, target_end: date, horizon: int,
              origins_per_window: int | None = None) -> dict:
-    if horizon not in (7, 9, 14):
-        raise ValueError("Only the predeclared 7/9/14-day scenarios are supported")
-    origins_per_window = origins_per_window or (2 if horizon == 9 else 7)
+    if horizon not in (7, 9, 14, 16):
+        raise ValueError("Only the predeclared 7/9/14/16-day scenarios are supported")
+    origins_per_window = origins_per_window or (2 if horizon in WEEKLY_LEAD_DAYS else 7)
     windows = (wednesday_windows(target_end, horizon, origins_per_window)
-               if horizon == 9 else origin_windows(target_end, horizon, origins_per_window))
+               if horizon in WEEKLY_LEAD_DAYS else origin_windows(target_end, horizon, origins_per_window))
     cohort, cohort_metadata = frozen_cohort(collections, windows["validation"][0], target_end)
     truth, evidence, reconciliation = reconciled_sales(collections, target_end)
     if reconciliation["unresolved_rows"] or any(
@@ -195,7 +217,8 @@ def evaluate(collections: dict, *, target_end: date, horizon: int,
         "holdout_channel_safety_passed": _channels_safe(holdout, selected) if selected else None,
         "historical_stockout_risk_evaluable": False,
         "scenario_only": horizon != 9,
-        "decision_schedule": "Wednesday before 11:00 Europe/Rome; input cut off at 11:00" if horizon == 9 else "hypothetical daily origin",
+        "decision_schedule": "Wednesday before 11:00 Europe/Rome; input cut off at 11:00" if horizon in WEEKLY_LEAD_DAYS else "hypothetical daily origin",
+        "weekly_cycle": weekly_cycle(windows["holdout"][-1], horizon) if horizon in WEEKLY_LEAD_DAYS else None,
         "independent_order_dates_sufficient": origins_per_window >= 4,
     }
 
@@ -212,7 +235,7 @@ def run(path: Path, *, settlement_days: int = 10) -> dict:
     parameters = {row.get("nome"): row.get("valore")
                   for row in backup["collections"].get("parametri") or []}
     scenarios = {str(horizon): evaluate(backup["collections"], target_end=target_end,
-                                       horizon=horizon) for horizon in (7, 9, 14)}
+                                       horizon=horizon) for horizon in (7, 9, 14, 16)}
     return {
         "evaluation_kind": "hypothetical_order_horizon_asof",
         "backup_day": snapshot_day.isoformat(),
@@ -226,7 +249,8 @@ def run(path: Path, *, settlement_days: int = 10) -> dict:
         "scenarios": scenarios,
         "operational_ready": False,
         "limitations": [
-            "Nine days represents the user-confirmed Wednesday-before-11 to next-Friday protection cycle, but supplier lead/review parameters are not configured in this backup.",
+            "Ordinary Wednesday-before-11 orders are assumed to arrive Friday of the same week (2-day lead). With a 7-day review period this gives a 9-day demand protection horizon; day 9 is not the shipment arrival date. Supplier lead/review parameters are not configured in this backup.",
+            "The 16-day scenario is a retrospective stress counterfactual assuming both the timely Wednesday order and the next weekly order have a 9-day lead. A single delayed batch does not establish a 16-day operational protection horizon: the next order might still arrive on its ordinary Friday. A delay announced only on the ordinary Friday requires replanning from the notice date; this lab does not simulate that replan or an observed receipt.",
             "Seven and fourteen days are hypothetical sensitivity horizons, not confirmed supplier cycles.",
             "Wednesday inputs include only imports recorded before 11:00 Europe/Rome; same-day sales are not used in prior-day demand history.",
             "Overlapping product targets within each seven-origin window are correlated, despite disjoint validation and holdout calendar days.",

@@ -156,6 +156,23 @@ def compare_policies(active: dict, native_sales: list[dict], *, now: datetime | 
             reasons.append("Giacenza live: il consumo giornaliero completo è proiettato da domani; domanda residua odierna non stimata.")
         if plan["stockout_before_supplier_delivery"]:
             reasons.append("Rischio prima della consegna prevista: non assumere merce disponibile in anticipo.")
+        delayed_receipt_risk = bool(
+            plan["predicted_stockout_date"] and plan["next_delivery_date"]
+            and plan["predicted_stockout_date"] < plan["next_delivery_date"]
+        )
+        ordinary_order_too_late = bool(
+            delayed_receipt_risk and plan["supplier_delivery_date"]
+            and plan["predicted_stockout_date"] < plan["supplier_delivery_date"]
+        )
+        if delayed_receipt_risk:
+            reasons.append(
+                f"CONTROLLO URGENTE: scorta prevista in esaurimento il {plan['predicted_stockout_date']} "
+                f"prima della fornitura attesa il {plan['next_delivery_date']}. "
+                "Contattare il fornitore per anticipare la consegna e verificare una redistribuzione "
+                "delle scorte disponibili."
+            )
+            if ordinary_order_too_late:
+                reasons.append("Un nuovo ordine con consegna ordinaria arriverebbe dopo la data di rischio.")
         if schedule:
             reasons.append(f"Ciclo settimanale: consegna prevista venerdì {schedule['delivery_date']}; limite ordine {schedule['cutoff_datetime']} ora italiana.")
         if block_reasons:
@@ -183,6 +200,8 @@ def compare_policies(active: dict, native_sales: list[dict], *, now: datetime | 
             "copertura_totale": round((stock_shop + stock_vending) / (shop["daily"] + vending["daily"]), 2) if shop["daily"] + vending["daily"] else None,
             "data_rischio_esaurimento": plan["predicted_stockout_date"],
             "data_prossima_consegna": plan["next_delivery_date"],
+            "rischio_prima_arrivo_pendente": delayed_receipt_risk,
+            "ordine_ordinario_troppo_tardi": ordinary_order_too_late,
             "scorta_sicurezza": plan["safety_stock"], "punto_riordino": plan["reorder_point"],
             "scorta_obiettivo": plan["order_up_to_level"], "fabbisogno_netto": plan["net_requirement"],
             "lotto_ordine": lot,
@@ -193,7 +212,7 @@ def compare_policies(active: dict, native_sales: list[dict], *, now: datetime | 
             "simulazione_2": simulated_2, "simulazione_3": simulated_3,
             "costo_acquisto_stimato": round(float(unit_cost) * suggested, 2) if unit_cost is not None else None,
             "valore_listino": round(float(old.get("prezzo") or 0) * suggested, 2),
-            "stato": "CONTROLLO MANUALE" if block_reasons else "ORDINA" if suggested else "MONITORA",
+            "stato": "CONTROLLO URGENTE" if delayed_receipt_risk else "CONTROLLO MANUALE" if block_reasons else "ORDINA" if suggested else "MONITORA",
             "motivazione": " ".join(reasons), **plan,
         })
     errors_by_class = {}
@@ -219,6 +238,7 @@ def compare_policies(active: dict, native_sales: list[dict], *, now: datetime | 
         "summary": {
             "products": len(rows),
             "stockout_risk": sum(bool(row["data_rischio_esaurimento"]) for row in rows),
+            "urgent_pending_delivery_risk": sum(bool(row["rischio_prima_arrivo_pendente"]) for row in rows),
             "supplementary_orders": sum(bool(row["quantita_suggerita"] and row["ordini_pendenti"]) for row in rows),
             "already_on_order": sum(bool(row["ordini_pendenti"]) for row in rows),
             "pieces_2": sum(row["quantita_2"] for row in rows),
