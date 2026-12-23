@@ -61,6 +61,71 @@ const PARAMETER_LABELS = {
   GIORNI_SETTIMANA: "Giorni per settimana",
 };
 
+const PARAMETER_HELP = {
+  GIORNI_COPERTURA_MIN: "Propone un ordine quando i pezzi in negozio bastano per meno giorni di quelli indicati. Con 7 giorni, una copertura di 6 giorni fa scattare il riordino.",
+  GIORNI_COPERTURA_TARGET: "Giorni di vendite che si vogliono coprire dopo il riordino. Deve essere almeno pari alla soglia che fa scattare l'ordine.",
+  AUTO_ORDER_FATTORE_SICUREZZA: "Scorta aggiuntiva rispetto al fabbisogno calcolato. Con il 30%, una base di 10 pezzi diventa 13 pezzi prima dell'arrotondamento ai lotti.",
+  AUTO_ORDER_WEEKLY_FRIDAY: "Usa il ciclo settimanale dei tabacchi: ordine preferito lunedì, entro mercoledì alle 11:00, consegna venerdì.",
+  AUTO_ORDER_LEAD_TIME_GG: "Giorni tra ordine e consegna. A 0 resta attiva la regola precedente, basata sulla copertura desiderata.",
+  AUTO_ORDER_REVIEW_PERIOD_GG: "Giorni tra due revisioni degli ordini. Se imposti un tempo di consegna, questo intervallo si somma ai giorni da coprire.",
+  AUTO_ORDER_MAX_ETA_IMPORT_GG: "Blocca il riordino se i dati importati sono più vecchi di questo numero di giorni. A 0 il controllo è disattivato.",
+  AUTO_ORDER_3_1_ENABLED: "Consente di confermare gli ordini con la procedura 3.1. Attivala solo dopo aver verificato lo storico e impostato tempi di consegna e revisione.",
+  AUTO_ORDER_ML_ENABLED: "Abilita le previsioni basate su machine learning. Da attivare solo dopo una verifica positiva sui dati reali.",
+  AUTO_ORDER_FINESTRA_BREVE_GG: "Giorni di vendite recenti considerati per cogliere i cambiamenti più rapidi.",
+  AUTO_ORDER_FINESTRA_GG: "Periodo di domanda conservato per compatibilità. Il riordino automatico attuale usa i periodi breve e lungo qui sotto.",
+  AUTO_ORDER_FINESTRA_LUNGA_GG: "Giorni di vendite considerati per ottenere una media più stabile, meno sensibile agli ultimi acquisti.",
+  AUTO_ORDER_MIN_VENDUTO_BREVE: "Soglia di vendite del periodo recente conservata per compatibilità. Non interviene nel riordino automatico attuale.",
+  AUTO_ORDER_MIN_VENDUTO_LUNGO: "Soglia di vendite del periodo lungo conservata per compatibilità. Non interviene nel riordino automatico attuale.",
+  AUTO_ORDER_PESO_BREVE: "Quanto conta la domanda recente rispetto a quella del periodo lungo. Il 100% usa solo il periodo recente; il 70% usa il recente per il 70% e il lungo per il 30%.",
+  SCORTA_MINIMA_NEGOZIO_VENDING: "Pezzi da lasciare sempre in negozio quando si rifornisce la vending.",
+  SOGLIA_ALLERT_PCT: "Soglia percentuale di giacenza conservata per compatibilità. Il 35% equivale a 35 pezzi su una base di 100; non interviene nel riordino automatico attuale.",
+  FAST_VENDUTO30_MIN: "Vendite minime negli ultimi 30 giorni per classificare un prodotto come a vendita rapida.",
+  SLOW_VENDUTO30_MAX: "Vendite massime negli ultimi 30 giorni per classificare un prodotto come a vendita lenta.",
+  SLOW_TARGET_FACTOR: "Parametro storico della scorta per prodotti a vendita lenta. Il 60% corrisponde a 6 pezzi su un fabbisogno base di 10; non è usato dal riordino automatico attuale.",
+  FATT_SETTIMANALE: "Parametro storico del fabbisogno settimanale. Il 180% corrisponde a 18 pezzi su una base di 10; non è usato dal riordino automatico attuale.",
+  GIORNI_STORICO_VEND: "Periodo dello storico vendite conservato per compatibilità. Non interviene nel riordino automatico attuale.",
+  PERIODO_VENDUTI_GG: "Periodo a cui si riferisce il totale venduto importato da Excel. È un dato informativo e non entra nel riordino automatico attuale.",
+  VENDITE_GIORNALIERE_MESE: "Divisore usato per stimare le vendite giornaliere nei calcoli di analisi del magazzino.",
+  DATA_APERTURA: "Data di inizio attività usata come punto di partenza per gli indicatori storici.",
+  AGGIO_PCT: "Quota del prezzo di vendita che resta al tabaccaio. Con il 10% su un prezzo di 10 €, il costo di acquisto stimato è 9 €.",
+  GIORNI_SETTIMANA: "Numero di giorni considerati per una settimana nei calcoli storici. Non interviene nel riordino automatico attuale.",
+};
+
+const PERCENT_TYPES = {
+  AUTO_ORDER_FATTORE_SICUREZZA: "extra",
+  AUTO_ORDER_PESO_BREVE: "fraction",
+  SOGLIA_ALLERT_PCT: "fraction",
+  SLOW_TARGET_FACTOR: "fraction",
+  FATT_SETTIMANALE: "fraction",
+  AGGIO_PCT: "fraction",
+};
+
+const DAY_PARAMETERS = new Set(["GIORNI_COPERTURA_MIN", "GIORNI_COPERTURA_TARGET", "AUTO_ORDER_LEAD_TIME_GG", "AUTO_ORDER_REVIEW_PERIOD_GG", "AUTO_ORDER_MAX_ETA_IMPORT_GG", "AUTO_ORDER_FINESTRA_BREVE_GG", "AUTO_ORDER_FINESTRA_GG", "AUTO_ORDER_FINESTRA_LUNGA_GG", "GIORNI_STORICO_VEND", "PERIODO_VENDUTI_GG", "GIORNI_SETTIMANA"]);
+
+function parameterHelp(row) {
+  if (row.nome.startsWith("LOTTO_")) return "Numero di pezzi che compongono un lotto standard di acquisto per questa categoria.";
+  return PARAMETER_HELP[row.nome] || row.descrizione;
+}
+
+function parameterUnit(name) {
+  if (PERCENT_TYPES[name]) return "%";
+  if (DAY_PARAMETERS.has(name)) return "gg";
+  if (name.startsWith("LOTTO_") || ["SCORTA_MINIMA_NEGOZIO_VENDING", "FAST_VENDUTO30_MIN", "SLOW_VENDUTO30_MAX", "AUTO_ORDER_MIN_VENDUTO_BREVE", "AUTO_ORDER_MIN_VENDUTO_LUNGO"].includes(name)) return "pz";
+  return "";
+}
+
+function displayParameterValue(row) {
+  const kind = PERCENT_TYPES[row.nome];
+  if (!kind) return row.valore;
+  return Number(((Number(row.valore) - (kind === "extra" ? 1 : 0)) * 100).toFixed(4));
+}
+
+function storedParameterValue(name, displayed) {
+  const kind = PERCENT_TYPES[name];
+  if (!kind) return displayed;
+  return Number(((kind === "extra" ? 1 : 0) + displayed / 100).toFixed(6));
+}
+
 function parameterLabel(row) {
   if (row.nome.startsWith("LOTTO_")) return `Lotto ${row.nome.slice(6).replaceAll("_", " ").toLowerCase()}`;
   return PARAMETER_LABELS[row.nome] || row.descrizione || row.nome.replaceAll("_", " ").toLowerCase();
@@ -330,7 +395,7 @@ export default function Parametri() {
   const search = parameterSearch.trim().toLocaleLowerCase("it");
   const matchingGroups = groups.map(group => ({
     ...group,
-    parameters: group.names.map(name => visibleParameters.find(p => p.nome === name)).filter(Boolean).filter(p => !search || `${parameterLabel(p)} ${p.descrizione} ${p.nome}`.toLocaleLowerCase("it").includes(search)),
+    parameters: group.names.map(name => visibleParameters.find(p => p.nome === name)).filter(Boolean).filter(p => !search || `${parameterLabel(p)} ${parameterHelp(p)} ${p.descrizione} ${p.nome}`.toLocaleLowerCase("it").includes(search)),
   })).filter(group => group.parameters.length);
 
   return (
@@ -398,7 +463,7 @@ export default function Parametri() {
                 <div key={p.nome} data-testid={`param-row-${p.nome}`} className="flex flex-col gap-3 border-b border-slate-100 py-4 last:border-b-0 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
                   <div className="min-w-0">
                     <label htmlFor={`param-${p.nome}`} className="block text-sm font-bold text-slate-900">{parameterLabel(p)}</label>
-                    <p className="mt-0.5 text-xs leading-relaxed text-slate-600">{p.descrizione}</p>
+                    <p className="mt-0.5 text-xs leading-relaxed text-slate-600">{parameterHelp(p)}</p>
                     <span className="mt-1 block font-mono text-[11px] text-slate-400">{p.nome}</span>
                   </div>
                   {p.nome === "DATA_APERTURA" ? (
@@ -411,10 +476,14 @@ export default function Parametri() {
                       <option value="1">Attivo</option><option value="0">Disattivo</option>
                     </select>
                   ) : (
-                    <input id={`param-${p.nome}`} data-testid={`param-input-${p.nome}`} type="number" key={`${p.nome}-${p.valore}`} step="0.01" defaultValue={p.valore} className="w-full shrink-0 rounded-md border border-slate-300 px-3 py-2 text-right font-mono text-sm sm:w-32" onBlur={event => {
-                      const value = Number(event.target.value);
-                      if (event.target.value.trim() && Number.isFinite(value) && value !== Number(p.valore)) update(p.nome, value);
-                    }} />
+                    <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto">
+                      <input id={`param-${p.nome}`} aria-label={`${parameterLabel(p)}${parameterUnit(p.nome) ? ` (${parameterUnit(p.nome)})` : ""}`} data-testid={`param-input-${p.nome}`} type="number" key={`${p.nome}-${p.valore}`} step={parameterUnit(p.nome) === "%" ? "0.1" : "0.01"} min={PERCENT_TYPES[p.nome] === "extra" ? "0" : undefined} defaultValue={displayParameterValue(p)} className="min-w-0 flex-1 rounded-md border border-slate-300 px-3 py-2 text-right font-mono text-sm sm:w-32 sm:flex-none" onBlur={event => {
+                        const displayed = Number(event.target.value);
+                        const value = storedParameterValue(p.nome, displayed);
+                        if (event.target.value.trim() && Number.isFinite(value) && value !== Number(p.valore)) update(p.nome, value);
+                      }} />
+                      {parameterUnit(p.nome) && <span className="w-6 shrink-0 text-xs font-bold text-slate-500" aria-hidden="true">{parameterUnit(p.nome)}</span>}
+                    </div>
                   )}
                 </div>
               ))}
