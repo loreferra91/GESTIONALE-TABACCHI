@@ -20,14 +20,45 @@ def test_target_calendars_do_not_overlap_across_stages(horizon):
     assert max(holdout_targets) == date(2026, 12, 12)
 
 
-def test_wednesday_cycle_targets_do_not_overlap_and_end_on_december_eleventh():
-    windows = lab.wednesday_windows(date(2026, 12, 12))
+@pytest.mark.parametrize("horizon", [9, 16])
+def test_wednesday_cycle_targets_do_not_overlap(horizon):
+    windows = lab.wednesday_windows(date(2026, 12, 12), horizon)
+    validation_targets = {
+        origin + timedelta(days=offset)
+        for origin in windows["validation"] for offset in range(1, horizon + 1)
+    }
+    holdout_targets = {
+        origin + timedelta(days=offset)
+        for origin in windows["holdout"] for offset in range(1, horizon + 1)
+    }
+    assert validation_targets.isdisjoint(holdout_targets)
+    assert max(holdout_targets) <= date(2026, 12, 12)
+
+
+def test_ordinary_wednesday_cycle_ends_on_december_eleventh():
+    windows = lab.wednesday_windows(date(2026, 12, 12), 9)
     assert windows == {
         "validation": [date(2026, 11, 4), date(2026, 11, 11)],
         "holdout": [date(2026, 11, 25), date(2026, 12, 2)],
     }
     assert windows["validation"][-1] + timedelta(days=9) <= windows["holdout"][0]
     assert windows["holdout"][-1] + timedelta(days=9) == date(2026, 12, 11)
+
+
+def test_delivery_dates_are_separate_from_protection_horizons():
+    origin = date(2025, 12, 3)  # Wednesday 3, as in the user's example
+    ordinary = lab.weekly_cycle(origin, 9)
+    delayed = lab.weekly_cycle(origin, 16)
+    assert ordinary["assumed_delivery_date"] == "2025-12-05"
+    assert ordinary["order_to_delivery_days"] == 2
+    assert ordinary["protection_horizon_days"] == 9
+    assert ordinary["next_assumed_delivery_date"] == "2025-12-12"
+    assert delayed["assumed_delivery_date"] == "2025-12-12"
+    assert delayed["order_to_delivery_days"] == 9
+    assert delayed["protection_horizon_days"] == 16
+    assert delayed["next_assumed_delivery_date"] == "2025-12-19"
+    assert delayed["arrival_assumption"] == "persistent_one_week_delay_stress_counterfactual"
+    assert delayed["delay_notice_on_friday_modeled"] is False
 
 
 def test_wednesday_cutoff_includes_imports_before_eleven_rome():

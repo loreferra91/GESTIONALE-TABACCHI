@@ -210,6 +210,56 @@ test("mostra il confronto 3.0 in sola lettura senza sostituire la conferma 2.0",
   }));
 });
 
+test("evidenzia fuori dal pannello il rischio prima della fornitura rinviata", async () => {
+  const comparison = {
+    mode: "CONFRONTO_SENZA_CONFERMA", native_history_days: 90,
+    summary: { stockout_risk: 1, pieces_2: 0, pieces_3: 0 },
+    rows: [{ codice: "P", descrizione: "Prodotto in ritardo",
+      quantita_2: 0, quantita_suggerita: 0, metodo_previsione: "BASELINE 10/30",
+      rischio_prima_arrivo_pendente: true, ordine_ordinario_troppo_tardi: true,
+      data_rischio_esaurimento: "2026-11-06", data_prossima_consegna: "2026-11-13",
+      motivazione: "Controllo urgente", qualita_previsione: "OSSERVABILE",
+      domanda_negozio_gg: 1, domanda_vending_gg: 0, scorta_sicurezza: 0,
+      inventory_position: 20, planned_vending_transfer: 0 }],
+  };
+  api.get.mockImplementation(url => Promise.resolve({ data: url === "/auto-order/confronto" ? comparison
+    : url === "/auto-order" ? response : [] }));
+  await act(async () => container.querySelector('[data-testid="ao-refresh"]').click());
+  const alert = container.querySelector('[data-testid="ao-urgent-delivery-risk"]');
+  expect(alert).not.toBeNull();
+  expect(alert.textContent).toContain("06/11/2026");
+  expect(alert.textContent).toContain("13/11/2026");
+  expect(alert.textContent).toContain("Un nuovo ordine ordinario arriverebbe dopo la data di rischio.");
+  expect(container.querySelector('[data-testid="ao-toggle-planning"]').getAttribute("aria-expanded")).toBe("false");
+});
+
+test("nasconde il rischio obsoleto dopo la modifica della data fino al ricalcolo", async () => {
+  const batch = { batch_key: "order-key", stato: "INVIATO", version: 1,
+    data_consegna_prevista: "2026-11-13", righe: [] };
+  const comparison = {
+    mode: "CONFRONTO_SENZA_CONFERMA", native_history_days: 90,
+    summary: { stockout_risk: 1, pieces_2: 0, pieces_3: 0 },
+    rows: [{ codice: "P", descrizione: "Prodotto in ritardo",
+      quantita_2: 0, quantita_suggerita: 0, metodo_previsione: "BASELINE 10/30",
+      rischio_prima_arrivo_pendente: true,
+      data_rischio_esaurimento: "2026-11-06", data_prossima_consegna: "2026-11-13" }],
+  };
+  api.get.mockImplementation(url => Promise.resolve({ data: url === "/auto-order/confronto" ? comparison
+    : url === "/auto-order/forniture" ? [batch] : url === "/auto-order" ? response : [] }));
+  await act(async () => container.querySelector('[data-testid="ao-refresh"]').click());
+  expect(container.querySelector('[data-testid="ao-urgent-delivery-risk"]')).not.toBeNull();
+  await act(async () => container.querySelector('[data-testid="ao-toggle-planning"]').click());
+  expect(container.querySelector('[data-testid="ao-comparison-P"]')).not.toBeNull();
+  const date = container.querySelector('input[aria-label="Arrivo previsto order-key"]');
+  await write(date, "2026-11-20");
+  api.patch.mockResolvedValue({ data: { ...batch, version: 2, data_consegna_prevista: "2026-11-20" } });
+  const save = [...container.querySelectorAll("button")].find(button => button.textContent === "Salva previsione");
+  await act(async () => save.click());
+  expect(container.querySelector('[data-testid="ao-urgent-delivery-risk"]')).toBeNull();
+  expect(container.querySelector('[data-testid="ao-comparison-P"]')).toBeNull();
+  expect(container.textContent).toContain("Dati di pianificazione modificati: ricalcola Auto-Order");
+});
+
 test("mostra fabbisogno calcolato e blocco CSV senza confondere zero con scorta sufficiente", async () => {
   const comparison = {
     mode: "CONFRONTO_SENZA_CONFERMA",

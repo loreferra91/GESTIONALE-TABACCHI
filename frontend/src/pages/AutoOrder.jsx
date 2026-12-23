@@ -448,6 +448,12 @@ export default function AutoOrder() {
       }).join(", ")}.</p>}
       {excessRows.length > 0 && <p role="status" className="mb-4 text-sm font-semibold text-amber-800">{excessRows.length} quantità superiori alla proposta 3.1. Apri «Salva ordine fornitore» per confermarle. PDF ed Excel saranno disponibili dopo il salvataggio.</p>}
       {supplierChanged && <p role="alert" className="mb-4 text-sm font-semibold text-amber-800">Dati di pianificazione modificati: ricalcola Auto-Order per aggiornare la proposta.</p>}
+      {!supplierChanged && comparison?.rows?.some(row => row.rischio_prima_arrivo_pendente) && <div role="alert" data-testid="ao-urgent-delivery-risk" className="mb-4 rounded border border-red-300 bg-red-50 p-3 text-sm text-red-900">
+        <p className="font-bold">Controllo urgente: scorta prevista in esaurimento prima della fornitura pendente.</p>
+        <ul className="mt-1 list-disc pl-5">{comparison.rows.filter(row => row.rischio_prima_arrivo_pendente).map(row => <li key={row.codice}>{row.descrizione || row.codice}: rischio {receiptDateLabel(row.data_rischio_esaurimento)}, arrivo previsto {receiptDateLabel(row.data_prossima_consegna)}.{row.ordine_ordinario_troppo_tardi ? " Un nuovo ordine ordinario arriverebbe dopo la data di rischio." : ""}</li>)}</ul>
+        <p className="mt-1">Contatta il fornitore per anticipare la consegna e verifica se puoi redistribuire scorte già disponibili.</p>
+        <p className="mt-1 text-xs">Verifica manualmente la scorta del giorno di consegna: l’ora di arrivo non è nota e la simulazione non stima le vendite restanti di oggi.</p>
+      </div>}
       {data?.data_quality && <p className={`mb-4 rounded border p-3 text-sm ${data.data_quality === "DATI_AFFIDABILI" ? "border-emerald-200 bg-emerald-50 text-emerald-900" : "border-amber-300 bg-amber-50 text-amber-900"}`}>Qualità dati: <b>{data.data_quality.replaceAll("_", " ")}</b>. {data.data_quality === "DATI_INCOERENTI" ? "Correggi le anomalie di forniture prima di confermare." : data.data_quality === "DATI_PARZIALI" ? "Verifica le vendite native e gli articoli segnalati prima di procedere." : "Vendite e giacenze operative disponibili nel database."}</p>}
       {data?.giorni_ritardo_dati > 1 && <p className="mb-4 rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Ultima vendita nativa registrata {data.giorni_ritardo_dati} giorni fa. Verifica che le vendite siano aggiornate prima di confermare.</p>}
 
@@ -577,7 +583,7 @@ export default function AutoOrder() {
           <p className="mt-1">Risolvi le segnalazioni elencate; nel frattempo resta disponibile 2.0. Il passaggio a 3.1 non avviene mai silenziosamente durante una bozza già modificata.</p>
         </div>}
         {comparisonError && <p className="mt-2 text-sm text-amber-700">{comparisonError}</p>}
-        {comparison && <>
+        {comparison && !supplierChanged && <>
           <div className="mt-3 grid grid-cols-2 gap-2 text-sm md:grid-cols-4">
             <div>Rischio esaurimento <b>{comparison.summary.stockout_risk}</b></div>
             <div>Ordini integrativi <b>{comparison.summary.supplementary_orders}</b></div>
@@ -599,7 +605,7 @@ export default function AutoOrder() {
           </p> : null}
           <div className="mt-3 max-h-80 overflow-y-auto rounded border">
             {comparison.rows.map(row => <details key={row.codice} className="border-b px-3 py-2 text-sm last:border-b-0" data-testid={`ao-comparison-${row.codice}`}>
-              <summary className="cursor-pointer"><span className="font-mono">{row.codice}</span> · {row.descrizione} · <b>2.0 {row.quantita_2}</b> / <b>3.1 calcolata {row.quantita_calcolata_3_1 ?? row.quantita_suggerita}</b> / <b>ordinabile {row.quantita_ordinabile_3_1 ?? row.quantita_suggerita}</b> · {row.metodo_previsione}{row.data_rischio_esaurimento ? ` · rischio ${row.data_rischio_esaurimento}` : ""}</summary>
+              <summary className="cursor-pointer"><span className="font-mono">{row.codice}</span> · {row.descrizione} · <b>2.0 {row.quantita_2}</b> / <b>3.1 calcolata {row.quantita_calcolata_3_1 ?? row.quantita_suggerita}</b> / <b>ordinabile {row.quantita_ordinabile_3_1 ?? row.quantita_suggerita}</b> · {row.metodo_previsione}{row.rischio_prima_arrivo_pendente ? " · CONTROLLO URGENTE" : ""}{row.data_rischio_esaurimento ? ` · rischio ${row.data_rischio_esaurimento}` : ""}</summary>
               <div className="mt-2 space-y-1 text-slate-600">
                 {(row.motivi_blocco_3_1 || []).length > 0 && <p className="font-semibold text-amber-800">Motivi blocco 3.1: {row.motivi_blocco_3_1.join(", ")}</p>}
                 <p>{row.motivazione}</p>

@@ -53,6 +53,36 @@ def test_fixed_supplier_review_interval_extends_protection_when_longer_than_targ
     assert extended["rows"][0]["quantita_suggerita"] > short["rows"][0]["quantita_suggerita"]
 
 
+def test_pending_delivery_stockout_is_urgent_even_when_order_quantity_is_zero():
+    receipt_day = TODAY + timedelta(days=7)
+    active = {
+        "planning_day": TODAY.isoformat(),
+        "parametri": {"AUTO_ORDER_LEAD_TIME_GG": 7, "AUTO_ORDER_REVIEW_PERIOD_GG": 7,
+                     "GIORNI_COPERTURA_TARGET": 7},
+        "righe": [], "esclusi": [{
+            "codice": "P", "giacenza_negozio": 2, "giacenza_vending": 0,
+            "lotto_ordine": 1,
+            "ricezioni_previste": [{"data": receipt_day.isoformat(), "quantita": 30}],
+        }],
+    }
+    sales = [{"codice": "P", "data": (TODAY - timedelta(days=day)).isoformat(),
+              "canale": "NEGOZIO", "quantita": 1} for day in range(90)]
+    result = compare_policies(active, sales)
+    row = result["rows"][0]
+    assert row["quantita_suggerita"] == 0
+    assert row["data_rischio_esaurimento"] < receipt_day.isoformat()
+    assert row["rischio_prima_arrivo_pendente"] is True
+    assert row["ordine_ordinario_troppo_tardi"] is True
+    assert row["stato"] == "CONTROLLO URGENTE"
+    assert "Contattare il fornitore" in row["motivazione"]
+    assert result["summary"]["urgent_pending_delivery_risk"] == 1
+    earlier_ordinary = compare_policies({**active, "parametri": {
+        **active["parametri"], "AUTO_ORDER_LEAD_TIME_GG": 2,
+    }}, sales)["rows"][0]
+    assert earlier_ordinary["rischio_prima_arrivo_pendente"] is True
+    assert earlier_ordinary["ordine_ordinario_troppo_tardi"] is False
+
+
 def test_ridge_training_uses_only_prior_days_and_requires_explicit_promotion():
     history = [2 + (day % 7 == 0) for day in range(90)]
     first = ridge_regression(history)

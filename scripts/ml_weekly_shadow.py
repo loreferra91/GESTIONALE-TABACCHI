@@ -79,11 +79,16 @@ def _parameters(collections: dict) -> dict:
     )}
 
 
-def capture(backup_path: Path) -> dict:
+def capture(backup_path: Path, *, delayed_arrival: bool = False) -> dict:
     integrity = inspect_export(backup_path)
     backup = json.loads(backup_path.read_text(encoding="utf-8"))
     taken = validate_capture_time(backup.get("created_at"))
     origin = taken.date()
+    # Wednesday's ordinary shipment arrives this Friday (+2). A delayed
+    # shipment may arrive the following Friday (+9). The seven-day review
+    # interval extends the protection period beyond either delivery date.
+    lead_days = 9 if delayed_arrival else 2
+    horizon = lead_days + 7
     collections = backup["collections"]
     params = _parameters(collections)
     available = asof_before_cutoff(collections, origin)
@@ -126,16 +131,23 @@ def capture(backup_path: Path) -> dict:
                 continue
             rows.append({
                 "code": code, "channel": channel,
-                "baseline_h9": round(9 * baseline(history, 7, 30, 1.0), 6),
-                "candidate_h9": round(sum(history[-18:]) / 2, 6),
+                "baseline_total": round(horizon * baseline(history, 7, 30, 1.0), 6),
+                "candidate_total": round(sum(history[-2 * horizon:]) / 2, 6),
             })
     if not rows:
         raise ValueError("No quality-eligible product/channel series")
     snapshot = {
-        "kind": "weekly_h9_shadow_v1", "decision_day": origin.isoformat(),
+        "kind": "weekly_shadow_v2", "decision_day": origin.isoformat(),
         "captured_at_rome": taken.isoformat(),
         "target_start": (origin + timedelta(days=1)).isoformat(),
-        "target_end": (origin + timedelta(days=9)).isoformat(),
+        "target_end": (origin + timedelta(days=horizon)).isoformat(),
+        "ordinary_delivery_day": (origin + timedelta(days=2)).isoformat(),
+        "scenario_delivery_day": (origin + timedelta(days=lead_days)).isoformat(),
+        "next_review_day": (origin + timedelta(days=7)).isoformat(),
+        "delivery_scenario": "hypothetical_persistent_next_friday_delay" if delayed_arrival else "ordinary_same_week_friday",
+        "scenario_is_hypothetical": delayed_arrival,
+        "lead_days": lead_days, "review_days": 7,
+        "protection_horizon_days": horizon,
         "source_backup_sha256": integrity["file_sha256"],
         "parameters": params, "series_count": len(rows),
         "exclusions": excluded,
@@ -143,16 +155,16 @@ def capture(backup_path: Path) -> dict:
             "legacy_rows", "matched_rows", "canonical_events", "duplicate_copies",
             "unresolved_rows",
         )},
-        "model": "mean_previous_18_days_scaled_to_9_v1",
+        "model": "mean_previous_2h_days_scaled_to_h_v2",
         "model_implementation_sha256": _implementation_digest(),
-        "supplier_config_matches_h9": (
+        "supplier_config_matches_calendar": (not delayed_arrival and (
             float(params.get("AUTO_ORDER_WEEKLY_FRIDAY") or 0) == 1
             or (float(params.get("AUTO_ORDER_LEAD_TIME_GG") or 0) == 2
                 and float(params.get("AUTO_ORDER_REVIEW_PERIOD_GG") or 0) == 7)
-        ),
+        )),
         "csv_export_coverage_verified": False,
         "rows": rows,
-        "note": "Local research snapshot. A backup captured before 11:00 may miss imports made later before the real order cutoff. Not an order proposal or ML promotion.",
+        "note": "Local research snapshot. H16 assumes the nine-day lead persists for the next order; one delayed batch alone does not establish H16. target_end is not the shipment arrival. A backup captured before 11:00 may miss imports made later before the real order cutoff. Not an order proposal or ML promotion.",
         "prospective_witness_required": True,
         "witness_instruction": "Before target outcomes, record only snapshot_sha256 in a signed commit or append-only timestamped log; keep product rows private.",
     }
@@ -162,11 +174,14 @@ def capture(backup_path: Path) -> dict:
 
 def score_snapshot(snapshot: dict, later_backup_path: Path) -> dict:
     expected = snapshot.get("snapshot_sha256")
-    if snapshot.get("kind") != "weekly_h9_shadow_v1" or not isinstance(expected, str):
+    kind = snapshot.get("kind")
+    if kind not in ("weekly_h9_shadow_v1", "weekly_shadow_v2") or not isinstance(expected, str):
         raise ValueError("Unsupported frozen snapshot")
     if _digest({key: value for key, value in snapshot.items() if key != "snapshot_sha256"}) != expected:
         raise ValueError("Frozen snapshot hash mismatch")
-    if snapshot.get("model") != "mean_previous_18_days_scaled_to_9_v1":
+    model = ("mean_previous_18_days_scaled_to_9_v1" if kind == "weekly_h9_shadow_v1"
+             else "mean_previous_2h_days_scaled_to_h_v2")
+    if snapshot.get("model") != model:
         raise ValueError("Frozen model identifier is unsupported")
     if not all(float((snapshot.get("parameters") or {}).get(key, -1)) == value
                for key, value in BASELINE.items()):
@@ -187,7 +202,9 @@ def score_snapshot(snapshot: dict, later_backup_path: Path) -> dict:
         if (code, channel) in seen:
             raise ValueError("Frozen product/channel is duplicated")
         seen.add((code, channel))
-        for field in ("baseline_h9", "candidate_h9"):
+        fields = (("baseline_h9", "candidate_h9") if kind == "weekly_h9_shadow_v1"
+                  else ("baseline_total", "candidate_total"))
+        for field in fields:
             try:
                 value = float(row[field])
             except (KeyError, TypeError, ValueError) as exc:
@@ -200,7 +217,27 @@ def score_snapshot(snapshot: dict, later_backup_path: Path) -> dict:
         raise ValueError("Frozen capture time and decision day differ")
     target_start = date.fromisoformat(snapshot["target_start"])
     target_end = date.fromisoformat(snapshot["target_end"])
-    if target_start != origin + timedelta(days=1) or target_end != origin + timedelta(days=9):
+    if kind == "weekly_h9_shadow_v1":
+        horizon = 9
+        lead_days = 2
+    else:
+        scenario = snapshot.get("delivery_scenario")
+        if scenario not in ("ordinary_same_week_friday", "hypothetical_persistent_next_friday_delay"):
+            raise ValueError("Frozen delivery scenario is invalid")
+        delayed = scenario == "hypothetical_persistent_next_friday_delay"
+        lead_days = 9 if delayed else 2
+        horizon = lead_days + 7
+        expected_calendar = {
+            "ordinary_delivery_day": (origin + timedelta(days=2)).isoformat(),
+            "scenario_delivery_day": (origin + timedelta(days=lead_days)).isoformat(),
+            "next_review_day": (origin + timedelta(days=7)).isoformat(),
+            "lead_days": lead_days, "review_days": 7,
+            "protection_horizon_days": horizon,
+            "scenario_is_hypothetical": delayed,
+        }
+        if any(snapshot.get(key) != value for key, value in expected_calendar.items()):
+            raise ValueError("Frozen delivery calendar is inconsistent")
+    if target_start != origin + timedelta(days=1) or target_end != origin + timedelta(days=horizon):
         raise ValueError("Frozen target dates are inconsistent")
     integrity = inspect_export(later_backup_path)
     backup = json.loads(later_backup_path.read_text(encoding="utf-8"))
@@ -222,8 +259,8 @@ def score_snapshot(snapshot: dict, later_backup_path: Path) -> dict:
         if channel not in pairs:
             raise ValueError("Frozen channel is invalid")
         actual = sum((truth.get(row["code"]) or {}).get(channel, [0] * 90)[left:right])
-        pairs[channel]["baseline"].append((float(row["baseline_h9"]), actual))
-        pairs[channel]["candidate"].append((float(row["candidate_h9"]), actual))
+        pairs[channel]["baseline"].append((float(row[fields[0]]), actual))
+        pairs[channel]["candidate"].append((float(row[fields[1]]), actual))
     by_channel = {channel: {name: score(values) for name, values in models.items()}
                   for channel, models in pairs.items()}
     aggregate = {name: score([pair for models in pairs.values() for pair in models[name]])
@@ -231,8 +268,13 @@ def score_snapshot(snapshot: dict, later_backup_path: Path) -> dict:
     improvement = (1 - aggregate["candidate"]["mae"] / aggregate["baseline"]["mae"]
                    if aggregate["baseline"]["mae"] else None)
     return {
-        "kind": "weekly_h9_shadow_score_v1", "decision_day": origin.isoformat(),
+        "kind": "weekly_h9_shadow_score_v1" if kind == "weekly_h9_shadow_v1" else "weekly_shadow_score_v2",
+        "decision_day": origin.isoformat(),
         "target_start": target_start.isoformat(), "target_end": target_end.isoformat(),
+        "ordinary_delivery_day": (origin + timedelta(days=2)).isoformat(),
+        "scenario_delivery_day": (origin + timedelta(days=lead_days)).isoformat(),
+        "protection_horizon_days": horizon,
+        "delivery_scenario": "legacy_ordinary_same_week_friday" if kind == "weekly_h9_shadow_v1" else snapshot["delivery_scenario"],
         "snapshot_sha256": expected, "later_backup_sha256": integrity["file_sha256"],
         "later_backup_day": later_day.isoformat(), "series_count": len(rows),
         "target_reconciliation": {key: reconciliation[key] for key in (
@@ -244,7 +286,8 @@ def score_snapshot(snapshot: dict, later_backup_path: Path) -> dict:
         "prospective_provenance_verified": False,
         "prospective_witness_required": True,
         "model_implementation_sha256": snapshot["model_implementation_sha256"],
-        "limitations": ["One weekly decision is insufficient for ML promotion.",
+        "limitations": ["The delivery scenario is a frozen assumption, not a verified shipment receipt or ex-post replan.",
+                        "One weekly decision is insufficient for ML promotion.",
                         "Ten settled days reduce but do not prove target completeness.",
                         "Underforecast metrics are proxies, not observed stockouts.",
                         "Zero later sales may reflect discontinuation or unavailable stock; assortment and stock must be reviewed.",
@@ -274,6 +317,8 @@ def main() -> int:
     capture_command = sub.add_parser("capture")
     capture_command.add_argument("backup", type=Path)
     capture_command.add_argument("--output", type=Path, required=True)
+    capture_command.add_argument("--hypothetical-next-friday-delay", action="store_true",
+                                 help="Freeze H16 persistent-delay stress scenario before outcomes; not a known delivery promise")
     score_command = sub.add_parser("score")
     score_command.add_argument("snapshot", type=Path)
     score_command.add_argument("backup", type=Path)
@@ -281,7 +326,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         if args.mode == "capture":
-            result = capture(args.backup)
+            result = capture(args.backup, delayed_arrival=args.hypothetical_next_friday_delay)
         else:
             result = score_snapshot(json.loads(args.snapshot.read_text(encoding="utf-8")),
                                     args.backup)
