@@ -15,7 +15,17 @@ const receiptDateLabel = value => {
 };
 const proposedDelivery = forecast => forecast?.delivery_schedule?.delivery_date
   || forecast?.rows?.find(row => row.supplier_delivery_date)?.supplier_delivery_date || "";
-const forecastNumber = value => new Intl.NumberFormat("it-IT", { maximumFractionDigits: 2 }).format(Number(value) || 0);
+const forecastNumber = value => {
+  const amount = Number(value) || 0;
+  if (amount > 0 && amount < 0.5) return "meno di 1";
+  return new Intl.NumberFormat("it-IT", { maximumFractionDigits: 0 }).format(Math.round(amount));
+};
+const forecastPieces = value => {
+  const amount = Number(value) || 0;
+  if (amount > 0 && amount < 0.5) return "meno di un pezzo";
+  const pieces = Math.round(amount);
+  return `circa ${forecastNumber(amount)} ${pieces === 1 ? "pezzo" : "pezzi"}`;
+};
 const forecastQuality = value => {
   const code = typeof value === "string" ? value : value?.quality;
   return ({
@@ -472,7 +482,7 @@ export default function AutoOrder() {
         {needError && <p role="alert" data-testid="ao-need-error" className="mt-3 text-sm font-semibold text-red-700">{needError}</p>}
         {needResult && <div data-testid="ao-need-result" className="mt-4 border-t border-slate-200 pt-4">
           {needResult.data_quality && needResult.data_quality !== "DATI_AFFIDABILI" && <p role="status" className="mb-2 rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">Attenzione: {dataQuality(needResult.data_quality)}. Controlla vendite e scorte prima di usare questa stima.</p>}
-          <p className="text-sm text-slate-600">Periodo: dal {receiptDateLabel(needResult.forecast_start)} al {receiptDateLabel(needResult.forecast_end)} · {needResult.summary?.products ?? needResult.rows.length} articoli. I pezzi richiesti e i pezzi che potrebbero mancare sono due numeri diversi.</p>
+          <p className="text-sm text-slate-600">Totale stimato per tutti i {needResult.giorni} giorni, dal {receiptDateLabel(needResult.forecast_start)} al {receiptDateLabel(needResult.forecast_end)} · {needResult.summary?.products ?? needResult.rows.length} articoli. I numeri sono arrotondati: la somma dei giorni mostrati può differire dal totale mostrato.</p>
           <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
             <KpiCard label="Pezzi richiesti in negozio" value={forecastNumber(needResult.summary?.demand_shop)} />
             <KpiCard label="Pezzi richiesti nel distributore" value={forecastNumber(needResult.summary?.demand_vending)} />
@@ -487,17 +497,19 @@ export default function AutoOrder() {
             {needRows.map(row => <div key={row.codice} className="border-b border-slate-200 p-3 last:border-b-0" data-testid={`ao-need-row-${row.codice}`}>
               <button type="button" aria-expanded={needExpandedCode === row.codice} aria-controls={`ao-need-daily-${row.codice}`} onClick={() => setNeedExpandedCode(current => current === row.codice ? "" : row.codice)} className="w-full text-left text-sm text-slate-800">
                 <span className="font-bold">{row.descrizione || row.codice}</span> <span className="font-mono text-slate-500">{row.codice}</span>
-                <span className="block text-slate-600">Scorta attuale: negozio {formatNum(row.giacenza_negozio)}, distributore {formatNum(row.giacenza_vending)}. Pezzi richiesti: negozio {forecastNumber(row.totals?.demand_shop)}, distributore {forecastNumber(row.totals?.demand_vending)}.</span>
-                <span className="block text-slate-600">Potrebbero mancare: negozio {forecastNumber(row.totals?.unmet_shop)}, distributore {forecastNumber(row.totals?.unmet_vending)}.</span>
-                {(row.stockout_shop_date || row.stockout_vending_date) && <span className="block font-semibold text-amber-800">Potrebbe finire: {row.stockout_shop_date ? `in negozio dal ${receiptDateLabel(row.stockout_shop_date)}` : ""}{row.stockout_shop_date && row.stockout_vending_date ? "; " : ""}{row.stockout_vending_date ? `nel distributore dal ${receiptDateLabel(row.stockout_vending_date)}` : ""}.</span>}
+                <span className="block text-slate-600">Scorta attuale: negozio {formatNum(row.giacenza_negozio)}, distributore {formatNum(row.giacenza_vending)}.</span>
+                <span className="block text-slate-600">Totale stimato nei {needResult.giorni} giorni: {forecastPieces(row.totals?.demand_shop)} in negozio e {forecastPieces(row.totals?.demand_vending)} nel distributore.</span>
+                <span className="block text-slate-600">Di questi, potrebbero mancare {forecastPieces(row.totals?.unmet_shop)} in negozio e {forecastPieces(row.totals?.unmet_vending)} nel distributore.</span>
+                {(row.stockout_shop_date || row.stockout_vending_date) && <span className="block font-semibold text-amber-800">Prima possibile mancanza: {row.stockout_shop_date ? `in negozio il ${receiptDateLabel(row.stockout_shop_date)}` : ""}{row.stockout_shop_date && row.stockout_vending_date ? "; " : ""}{row.stockout_vending_date ? `nel distributore il ${receiptDateLabel(row.stockout_vending_date)}` : ""}.</span>}
               </button>
               {needExpandedCode === row.codice && <div id={`ao-need-daily-${row.codice}`} data-testid={`ao-need-daily-${row.codice}`} className="mt-3 overflow-x-auto">
-                <p className="mb-2 text-xs text-slate-600">Giorni in cui possiamo ricostruire la scorta passata: negozio {row.availability_coverage?.shop_known_days ?? "?"} su {row.availability_coverage?.history_days ?? "?"}; distributore {row.availability_coverage?.vending_known_days ?? "?"} su {row.availability_coverage?.history_days ?? "?"}. Dati usati per la stima: negozio {forecastQuality(row.quality?.shop)}; distributore {forecastQuality(row.quality?.vending)}.</p>
+                <p className="mb-2 text-sm font-semibold text-slate-700">Stima giorno per giorno: ogni riga riguarda un solo giorno.</p>
                 {(row.data_issues || []).length > 0 && <p className="mb-2 text-xs font-semibold text-amber-800">Alcune vendite di questo articolo vanno controllate prima di usare la stima.</p>}
                 <table className="w-full min-w-[820px] text-right text-xs">
                   <thead><tr className="border-b bg-slate-50 text-slate-700"><th className="p-2 text-left">Giorno</th><th className="p-2">Richiesti negozio</th><th className="p-2">Richiesti distributore</th><th className="p-2">Merce in arrivo</th><th className="p-2">Scorta negozio a fine giorno</th><th className="p-2">Scorta distributore a fine giorno</th><th className="p-2">Potrebbero mancare in negozio</th><th className="p-2">Potrebbero mancare nel distributore</th></tr></thead>
                   <tbody>{(row.daily || []).map(day => <tr key={day.date} className="border-b last:border-b-0"><th className="p-2 text-left font-normal">{receiptDateLabel(day.date)}</th><td className="p-2">{forecastNumber(day.demand_shop)}</td><td className="p-2">{forecastNumber(day.demand_vending)}</td><td className="p-2">{formatNum(day.receipt_shop)}</td><td className="p-2">{forecastNumber(day.stock_shop_end)}</td><td className="p-2">{forecastNumber(day.stock_vending_end)}</td><td className="p-2">{forecastNumber(day.unmet_shop)}</td><td className="p-2">{forecastNumber(day.unmet_vending)}</td></tr>)}</tbody>
                 </table>
+                <details className="mt-3 text-xs text-slate-600"><summary className="cursor-pointer font-semibold">Come è stata fatta questa stima?</summary><p className="mt-2">Nei {row.availability_coverage?.history_days ?? "?"} giorni passati usati per la stima, possiamo ricostruire la scorta del negozio in {row.availability_coverage?.shop_known_days ?? "?"} giorni e quella del distributore in {row.availability_coverage?.vending_known_days ?? "?"} giorni. Per il negozio: {forecastQuality(row.quality?.shop)}. Per il distributore: {forecastQuality(row.quality?.vending)}.</p></details>
               </div>}
             </div>)}
             {needRows.length === 0 && <p className="p-3 text-sm text-slate-500">Nessun articolo trovato.</p>}
