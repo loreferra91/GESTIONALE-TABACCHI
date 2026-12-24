@@ -157,6 +157,30 @@ test("simula il periodo scelto senza modificare bozza o parametri", async () => 
   expect(container.querySelector('[data-testid="ao-row-AUTO1"]')).not.toBeNull();
 });
 
+test("spiega il totale del periodo e mostra solo pezzi interi nel riepilogo e nei giorni", async () => {
+  const estimate = needSimulation(7);
+  estimate.summary.demand_shop = 18.94;
+  estimate.summary.unmet_vending = 0.3;
+  estimate.rows[0].totals.demand_shop = 18.94;
+  estimate.rows[0].totals.demand_vending = 22.5;
+  estimate.rows[0].totals.unmet_vending = 0.3;
+  estimate.rows[0].daily[0].demand_shop = 2.55;
+  api.get.mockImplementation(url => Promise.resolve({ data: url.startsWith("/auto-order/fabbisogno?")
+    ? estimate : url === "/auto-order" ? response : [] }));
+  await act(async () => container.querySelector('[data-testid="ao-need-simulate"]').click());
+  const result = container.querySelector('[data-testid="ao-need-result"]');
+  expect(result.textContent).toContain("Totale stimato per tutti i 7 giorni");
+  const product = container.querySelector('[data-testid="ao-need-row-AUTO1"]');
+  expect(product.textContent).toContain("Totale stimato nei 7 giorni: circa 19 pezzi in negozio e circa 23 pezzi nel distributore");
+  expect(product.textContent).toContain("meno di un pezzo nel distributore");
+  expect(product.textContent).toContain("Prima possibile mancanza: in negozio il 29/12/2026");
+  await act(async () => product.querySelector("button").click());
+  expect(product.textContent).toContain("ogni riga riguarda un solo giorno");
+  expect(product.querySelector("tbody").textContent).toContain("3");
+  expect(product.querySelector("tbody").textContent).not.toContain("2,55");
+  expect(product.querySelector("details").textContent).toContain("30 giorni passati");
+});
+
 test("nasconde la simulazione precedente quando cambia una fornitura e richiede un nuovo calcolo", async () => {
   const batch = { batch_key: "batch-1", stato: "INVIATO", version: 1,
     data_consegna_prevista: "2026-12-25", righe: [] };
