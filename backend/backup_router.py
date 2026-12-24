@@ -16,6 +16,11 @@ from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from pymongo.errors import DuplicateKeyError
 
+try:
+    from .daily_inventory_snapshots import capture_daily_inventory
+except ImportError:  # direct ASGI import from backend/
+    from daily_inventory_snapshots import capture_daily_inventory
+
 
 BACKUP_COLLECTIONS = [
     "prodotti", "listino_adm", "vending", "vending_images", "storico_ordini", "parametri",
@@ -27,6 +32,7 @@ BACKUP_COLLECTIONS = [
     "anomalie_ignorate", "smart_venue", "smart_venue_hidden",
     "smart_venue_values", "smart_venue_movimenti", "ricezioni_merce", "rettifiche_inventario",
     "rettifiche_venduti", "reconciliation_cases", "audit_events", "inventory_movements",
+    "daily_inventory_snapshots",
 ]
 BACKUP_FILE_FORMAT = "gestionale-tabacchi-backup"
 BACKUP_FILE_VERSION = 1
@@ -40,7 +46,7 @@ OPTIONAL_BACKUP_COLLECTIONS = {
     "vending_accounting_events", "accounting_baselines", "anomalie_ignorate", "smart_venue",
     "smart_venue_hidden", "smart_venue_values", "smart_venue_movimenti", "ricezioni_merce",
     "rettifiche_inventario", "rettifiche_venduti", "reconciliation_cases",
-    "audit_events", "auto_order_import_state", "inventory_movements",
+    "audit_events", "auto_order_import_state", "inventory_movements", "daily_inventory_snapshots",
 }
 BACKUP_RETENTION_LIMIT = 3
 BACKUP_PARTIAL_RETENTION_LIMIT = 6
@@ -60,6 +66,43 @@ def create_backup_router(
     router = APIRouter()
     daily_backup_tasks: Dict[str, asyncio.Task] = {}
     daily_backup_failures: Dict[str, str] = {}
+    daily_inventory_tasks: Dict[str, asyncio.Task] = {}
+    daily_inventory_failures: Dict[str, str] = {}
+
+    async def schedule_daily_inventory(instant: datetime, business_day: str) -> dict:
+        existing = await get_database().daily_inventory_snapshots.find_one(
+            {"id": business_day}, {"_id": 0, "id": 1, "captured_at": 1, "entry_count": 1, "invalid_count": 1},
+        )
+        if existing:
+            daily_inventory_failures.pop(business_day, None)
+            return {"day": business_day, "captured": True,
+                    "captured_at": existing.get("captured_at"),
+                    "locations": existing.get("entry_count"),
+                    "invalid": existing.get("invalid_count", 0)}
+        running = daily_inventory_tasks.get(business_day)
+        if running and not running.done():
+            return {"day": business_day, "captured": False, "in_progress": True}
+        task = asyncio.create_task(capture_daily_inventory(
+            get_database(), day=business_day, captured_at=instant,
+        ))
+        daily_inventory_tasks[business_day] = task
+
+        def finish(completed: asyncio.Task):
+            daily_inventory_tasks.pop(business_day, None)
+            try:
+                result = completed.result()
+                daily_inventory_failures.pop(business_day, None)
+                logging.info("Rilevate %s giacenze per il %s", result["seen"], business_day)
+            except asyncio.CancelledError:
+                logging.warning("Rilevazione giacenze %s interrotta", business_day)
+            except Exception:
+                logging.exception("Rilevazione giacenze %s non riuscita", business_day)
+                daily_inventory_failures[business_day] = "Rilevazione giacenze non riuscita; riproveremo alla prossima attività"
+
+        task.add_done_callback(finish)
+        return {"day": business_day, "captured": False, "in_progress": True,
+                **({"previous_error": daily_inventory_failures[business_day]}
+                   if business_day in daily_inventory_failures else {})}
 
     def business_day_for(instant: Optional[datetime] = None) -> tuple[datetime, str]:
         resolved = instant or datetime.now(timezone.utc)
@@ -314,6 +357,13 @@ def create_backup_router(
                 }},
                 upsert=True,
             )
+            inventory_task = daily_inventory_tasks.get(business_day)
+            if inventory_task:
+                try:
+                    await inventory_task
+                except Exception:
+                    # Inventory evidence must never prevent the safety backup.
+                    logging.exception("Rilevazione giacenze %s non inclusa nel backup", business_day)
             snapshot = await create_backup_snapshot(
                 f"Backup giornaliero {business_day}",
                 DAILY_BACKUP_REASON,
@@ -331,6 +381,12 @@ def create_backup_router(
     ) -> Dict[str, Any]:
         """Start the daily snapshot without tying it to the HTTP request."""
         instant, business_day = business_day_for(now)
+        try:
+            inventory_capture = await schedule_daily_inventory(instant, business_day)
+        except Exception:
+            logging.exception("Avvio rilevazione giacenze %s non riuscito", business_day)
+            inventory_capture = {"day": business_day, "captured": False,
+                                 "error": "Rilevazione giacenze non riuscita"}
         query = {
             "reason": DAILY_BACKUP_REASON,
             "backup_day": business_day,
@@ -338,16 +394,19 @@ def create_backup_router(
         }
         existing = await get_database().backup_snapshots.find_one(query, {"_id": 0})
         if existing:
-            return {**existing, "created_now": False, "in_progress": False}
+            return {**existing, "created_now": False, "in_progress": False,
+                    "inventory_capture": inventory_capture}
         if business_day in daily_backup_failures:
             return {
                 "backup_day": business_day,
                 "in_progress": False,
                 "error": daily_backup_failures[business_day],
+                "inventory_capture": inventory_capture,
             }
         running = daily_backup_tasks.get(business_day)
         if running and not running.done():
-            return {"backup_day": business_day, "in_progress": True}
+            return {"backup_day": business_day, "in_progress": True,
+                    "inventory_capture": inventory_capture}
 
         task = asyncio.create_task(ensure_daily_backup(instant))
         daily_backup_tasks[business_day] = task
@@ -363,7 +422,8 @@ def create_backup_router(
                 daily_backup_failures[business_day] = "Backup giornaliero non riuscito"
 
         task.add_done_callback(finish)
-        return {"backup_day": business_day, "in_progress": True}
+        return {"backup_day": business_day, "in_progress": True,
+                "inventory_capture": inventory_capture}
 
     async def backup_documents(
         snapshot_id: str,

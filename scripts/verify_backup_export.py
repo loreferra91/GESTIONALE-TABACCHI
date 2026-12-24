@@ -23,6 +23,7 @@ BACKUP_COLLECTIONS = (
     "smart_venue", "smart_venue_hidden", "smart_venue_values",
     "smart_venue_movimenti", "ricezioni_merce", "rettifiche_inventario",
     "rettifiche_venduti", "reconciliation_cases", "audit_events", "inventory_movements",
+    "daily_inventory_snapshots",
 )
 OPTIONAL_COLLECTIONS = frozenset((
     "vendite_storni", "vendite_bulk_imports", "cassa_rapida_batches", "vending_operations", "vending_images",
@@ -32,6 +33,7 @@ OPTIONAL_COLLECTIONS = frozenset((
     "smart_venue_hidden", "smart_venue_values", "smart_venue_movimenti",
     "ricezioni_merce", "rettifiche_inventario", "rettifiche_venduti",
     "reconciliation_cases", "audit_events", "auto_order_import_state", "inventory_movements",
+    "daily_inventory_snapshots",
 ))
 MAX_BACKUP_BYTES = 100 * 1024 * 1024
 

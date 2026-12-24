@@ -16,7 +16,19 @@ const receiptDateLabel = value => {
 const proposedDelivery = forecast => forecast?.delivery_schedule?.delivery_date
   || forecast?.rows?.find(row => row.supplier_delivery_date)?.supplier_delivery_date || "";
 const forecastNumber = value => new Intl.NumberFormat("it-IT", { maximumFractionDigits: 2 }).format(Number(value) || 0);
-const forecastQuality = value => typeof value === "string" ? value : value?.quality || "non disponibile";
+const forecastQuality = value => {
+  const code = typeof value === "string" ? value : value?.quality;
+  return ({
+    OBSERVED: "scorte passate note",
+    AVAILABILITY_UNVERIFIED: "alcune scorte passate non sono note",
+    SPARSE: "poche vendite: stima meno sicura",
+  })[code] || "non disponibile";
+};
+const dataQuality = value => ({
+  DATI_AFFIDABILI: "dati aggiornati",
+  DATI_PARZIALI: "mancano alcuni dati",
+  DATI_INCOERENTI: "alcuni dati non tornano",
+})[value] || "dati da controllare";
 
 export default function AutoOrder() {
   const [data, setData] = useState(null);
@@ -445,29 +457,29 @@ export default function AutoOrder() {
       <p className="mb-4 text-sm text-slate-600">Costo acquisto stimato: <b>{missingCosts ? missingCosts === ordiniCategoria.length ? "non disponibile" : `${formatEur(knownCost)} (parziale)` : formatEur(knownCost)}</b>{missingCosts ? ` · ${missingCosts} articoli senza costo unitario` : ""}.</p>
 
       <Card className="mb-5 p-4" data-testid="ao-need-simulation">
-        <h2 className="text-lg font-bold text-slate-900">Simulazione del fabbisogno</h2>
-        <p className="mt-1 text-sm text-slate-600">Scegli un periodo per stimare giorno per giorno le vendite e la possibile domanda scoperta con le giacenze attuali di negozio e vending. La simulazione non modifica la bozza, i parametri o le scorte.</p>
+        <h2 className="text-lg font-bold text-slate-900">Quanti pezzi potrebbero servire?</h2>
+        <p className="mt-1 text-sm text-slate-600">Scegli quanti giorni vuoi vedere. La stima usa le vendite passate e le scorte attuali di negozio e distributore automatico. Mostra anche i pezzi che potrebbero mancare. Non cambia ordini, impostazioni o scorte.</p>
         <div className="mt-3 flex flex-wrap items-end gap-3">
-          <label className="flex flex-col gap-1 text-sm font-semibold text-slate-700" htmlFor="ao-need-days">Periodo richiesto
+          <label className="flex flex-col gap-1 text-sm font-semibold text-slate-700" htmlFor="ao-need-days">Quanti giorni vuoi vedere?
             <select id="ao-need-days" data-testid="ao-need-days" value={needDays} onChange={event => { setNeedDays(event.target.value); setNeedResult(null); setNeedError(""); }} className="rounded border border-slate-300 bg-white px-3 py-2">
               <option value="7">7 giorni</option>
               <option value="14">14 giorni</option>
               <option value="30">30 giorni</option>
             </select>
           </label>
-          <button type="button" data-testid="ao-need-simulate" onClick={simulateNeed} disabled={needLoading} className="rounded bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40">{needLoading ? "Simulazione…" : "Simula"}</button>
+          <button type="button" data-testid="ao-need-simulate" onClick={simulateNeed} disabled={needLoading} className="rounded bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40">{needLoading ? "Calcolo in corso…" : "Mostra la stima"}</button>
         </div>
         {needError && <p role="alert" data-testid="ao-need-error" className="mt-3 text-sm font-semibold text-red-700">{needError}</p>}
         {needResult && <div data-testid="ao-need-result" className="mt-4 border-t border-slate-200 pt-4">
-          {needResult.data_quality && needResult.data_quality !== "DATI_AFFIDABILI" && <p role="status" className="mb-2 rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">Qualità dati: {needResult.data_quality.replaceAll("_", " ")}. Verifica le vendite e le scorte prima di usare questa stima.</p>}
-          <p className="text-sm text-slate-600">Dal {receiptDateLabel(needResult.forecast_start)} al {receiptDateLabel(needResult.forecast_end)} · {needResult.giorni} giorni · {needResult.summary?.products ?? needResult.rows.length} articoli. Domanda prevista e possibile mancanza di scorta sono misure diverse.</p>
+          {needResult.data_quality && needResult.data_quality !== "DATI_AFFIDABILI" && <p role="status" className="mb-2 rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">Attenzione: {dataQuality(needResult.data_quality)}. Controlla vendite e scorte prima di usare questa stima.</p>}
+          <p className="text-sm text-slate-600">Periodo: dal {receiptDateLabel(needResult.forecast_start)} al {receiptDateLabel(needResult.forecast_end)} · {needResult.summary?.products ?? needResult.rows.length} articoli. I pezzi richiesti e i pezzi che potrebbero mancare sono due numeri diversi.</p>
           <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
-            <KpiCard label="Vendite previste negozio" value={forecastNumber(needResult.summary?.demand_shop)} />
-            <KpiCard label="Vendite previste vending" value={forecastNumber(needResult.summary?.demand_vending)} />
-            <KpiCard label="Possibile scoperto negozio" value={forecastNumber(needResult.summary?.unmet_shop)} tone="warning" />
-            <KpiCard label="Possibile scoperto vending" value={forecastNumber(needResult.summary?.unmet_vending)} tone="warning" />
+            <KpiCard label="Pezzi richiesti in negozio" value={forecastNumber(needResult.summary?.demand_shop)} />
+            <KpiCard label="Pezzi richiesti nel distributore" value={forecastNumber(needResult.summary?.demand_vending)} />
+            <KpiCard label="Pezzi che potrebbero mancare in negozio" value={forecastNumber(needResult.summary?.unmet_shop)} tone="warning" />
+            <KpiCard label="Pezzi che potrebbero mancare nel distributore" value={forecastNumber(needResult.summary?.unmet_vending)} tone="warning" />
           </div>
-          <p className="mt-2 text-sm text-slate-700">Articoli con rischio di esaurimento: <b>{formatNum(needResult.summary?.products_at_risk)}</b>. Questi valori sono stime, non quantità da ordinare.</p>
+          <p className="mt-2 text-sm text-slate-700">Articoli che potrebbero finire: <b>{formatNum(needResult.summary?.products_at_risk)}</b>. I numeri sono stime, non indicano quanti pezzi ordinare.</p>
           <label className="mt-4 flex max-w-md flex-col gap-1 text-sm font-semibold text-slate-700" htmlFor="ao-need-search">Cerca articolo
             <input id="ao-need-search" data-testid="ao-need-search" type="search" value={needQuery} onChange={event => setNeedQuery(event.target.value)} placeholder="Codice o descrizione" className="rounded border border-slate-300 px-3 py-2 font-normal" />
           </label>
@@ -475,14 +487,15 @@ export default function AutoOrder() {
             {needRows.map(row => <div key={row.codice} className="border-b border-slate-200 p-3 last:border-b-0" data-testid={`ao-need-row-${row.codice}`}>
               <button type="button" aria-expanded={needExpandedCode === row.codice} aria-controls={`ao-need-daily-${row.codice}`} onClick={() => setNeedExpandedCode(current => current === row.codice ? "" : row.codice)} className="w-full text-left text-sm text-slate-800">
                 <span className="font-bold">{row.descrizione || row.codice}</span> <span className="font-mono text-slate-500">{row.codice}</span>
-                <span className="block text-slate-600">Scorta N/V {formatNum(row.giacenza_negozio)} / {formatNum(row.giacenza_vending)} · Domanda N/V {forecastNumber(row.totals?.demand_shop)} / {forecastNumber(row.totals?.demand_vending)} · Scoperto N/V {forecastNumber(row.totals?.unmet_shop)} / {forecastNumber(row.totals?.unmet_vending)}</span>
-                {(row.stockout_shop_date || row.stockout_vending_date) && <span className="block font-semibold text-amber-800">Rischio esaurimento: negozio {row.stockout_shop_date ? receiptDateLabel(row.stockout_shop_date) : "non previsto"}; vending {row.stockout_vending_date ? receiptDateLabel(row.stockout_vending_date) : "non previsto"}</span>}
+                <span className="block text-slate-600">Scorta attuale: negozio {formatNum(row.giacenza_negozio)}, distributore {formatNum(row.giacenza_vending)}. Pezzi richiesti: negozio {forecastNumber(row.totals?.demand_shop)}, distributore {forecastNumber(row.totals?.demand_vending)}.</span>
+                <span className="block text-slate-600">Potrebbero mancare: negozio {forecastNumber(row.totals?.unmet_shop)}, distributore {forecastNumber(row.totals?.unmet_vending)}.</span>
+                {(row.stockout_shop_date || row.stockout_vending_date) && <span className="block font-semibold text-amber-800">Potrebbe finire: {row.stockout_shop_date ? `in negozio dal ${receiptDateLabel(row.stockout_shop_date)}` : ""}{row.stockout_shop_date && row.stockout_vending_date ? "; " : ""}{row.stockout_vending_date ? `nel distributore dal ${receiptDateLabel(row.stockout_vending_date)}` : ""}.</span>}
               </button>
               {needExpandedCode === row.codice && <div id={`ao-need-daily-${row.codice}`} data-testid={`ao-need-daily-${row.codice}`} className="mt-3 overflow-x-auto">
-                <p className="mb-2 text-xs text-slate-600">Disponibilità storica verificabile: negozio {row.availability_coverage?.shop_known_days ?? "?"}/{row.availability_coverage?.history_days ?? "?"} giorni, vending {row.availability_coverage?.vending_known_days ?? "?"}/{row.availability_coverage?.history_days ?? "?"} giorni. Qualità previsione: negozio {forecastQuality(row.quality?.shop)}; vending {forecastQuality(row.quality?.vending)}.</p>
-                {(row.data_issues || []).length > 0 && <p className="mb-2 text-xs font-semibold text-amber-800">Dati da verificare: {row.data_issues.join(", ")}.</p>}
+                <p className="mb-2 text-xs text-slate-600">Giorni in cui possiamo ricostruire la scorta passata: negozio {row.availability_coverage?.shop_known_days ?? "?"} su {row.availability_coverage?.history_days ?? "?"}; distributore {row.availability_coverage?.vending_known_days ?? "?"} su {row.availability_coverage?.history_days ?? "?"}. Dati usati per la stima: negozio {forecastQuality(row.quality?.shop)}; distributore {forecastQuality(row.quality?.vending)}.</p>
+                {(row.data_issues || []).length > 0 && <p className="mb-2 text-xs font-semibold text-amber-800">Alcune vendite di questo articolo vanno controllate prima di usare la stima.</p>}
                 <table className="w-full min-w-[820px] text-right text-xs">
-                  <thead><tr className="border-b bg-slate-50 text-slate-700"><th className="p-2 text-left">Giorno</th><th className="p-2">Vendite N</th><th className="p-2">Vendite V</th><th className="p-2">Arrivi N</th><th className="p-2">Scorta N fine</th><th className="p-2">Scorta V fine</th><th className="p-2">Scoperto N</th><th className="p-2">Scoperto V</th></tr></thead>
+                  <thead><tr className="border-b bg-slate-50 text-slate-700"><th className="p-2 text-left">Giorno</th><th className="p-2">Richiesti negozio</th><th className="p-2">Richiesti distributore</th><th className="p-2">Merce in arrivo</th><th className="p-2">Scorta negozio a fine giorno</th><th className="p-2">Scorta distributore a fine giorno</th><th className="p-2">Potrebbero mancare in negozio</th><th className="p-2">Potrebbero mancare nel distributore</th></tr></thead>
                   <tbody>{(row.daily || []).map(day => <tr key={day.date} className="border-b last:border-b-0"><th className="p-2 text-left font-normal">{receiptDateLabel(day.date)}</th><td className="p-2">{forecastNumber(day.demand_shop)}</td><td className="p-2">{forecastNumber(day.demand_vending)}</td><td className="p-2">{formatNum(day.receipt_shop)}</td><td className="p-2">{forecastNumber(day.stock_shop_end)}</td><td className="p-2">{forecastNumber(day.stock_vending_end)}</td><td className="p-2">{forecastNumber(day.unmet_shop)}</td><td className="p-2">{forecastNumber(day.unmet_vending)}</td></tr>)}</tbody>
                 </table>
               </div>}

@@ -119,7 +119,7 @@ const needSimulation = days => ({
     giacenza_negozio: 5, giacenza_vending: 2,
     totals: { demand_shop: 7, demand_vending: 3, unmet_shop: 2, unmet_vending: 1 },
     stockout_shop_date: "2026-12-29", stockout_vending_date: "2026-12-30",
-    quality: { shop: "STORICO_LIMITATO", vending: "SCORTA_NON_OSSERVABILE" },
+    quality: { shop: "SPARSE", vending: "AVAILABILITY_UNVERIFIED" },
     availability_coverage: { shop_known_days: 10, vending_known_days: 3, history_days: 30 },
     daily: [{ date: "2026-12-24", demand_shop: 1, demand_vending: 0.5,
       receipt_shop: 0, stock_shop_end: 4, stock_vending_end: 1.5,
@@ -135,10 +135,12 @@ test("simula il periodo scelto senza modificare bozza o parametri", async () => 
   expect(selector.value).toBe("7");
   await act(async () => container.querySelector('[data-testid="ao-need-simulate"]').click());
   expect(api.get).toHaveBeenCalledWith("/auto-order/fabbisogno?giorni=7", { timeout: 90000 });
-  expect(container.querySelector('[data-testid="ao-need-result"]').textContent).toContain("Possibile scoperto negozio");
-  expect(container.querySelector('[data-testid="ao-need-row-AUTO1"]').textContent).toContain("Scorta N/V 5 / 2");
+  expect(container.querySelector('[data-testid="ao-need-result"]').textContent).toContain("Pezzi che potrebbero mancare in negozio");
+  expect(container.querySelector('[data-testid="ao-need-row-AUTO1"]').textContent).toContain("Scorta attuale: negozio 5, distributore 2");
   await act(async () => container.querySelector('[data-testid="ao-need-row-AUTO1"] button').click());
   expect(container.querySelector('[data-testid="ao-need-daily-AUTO1"]').textContent).toContain("24/12/2026");
+  expect(container.querySelector('[data-testid="ao-need-daily-AUTO1"]').textContent).toContain("poche vendite: stima meno sicura");
+  expect(container.querySelector('[data-testid="ao-need-daily-AUTO1"]').textContent).toContain("alcune scorte passate non sono note");
   await write(container.querySelector('[data-testid="ao-need-search"]'), "articolo assente");
   expect(container.querySelector('[data-testid="ao-need-row-AUTO1"]')).toBeNull();
   await write(container.querySelector('[data-testid="ao-need-search"]'), "AUTO1");
