@@ -648,6 +648,7 @@ async def on_start():
             db.inventory_movements.create_index([("location", 1), ("location_id", 1), ("recorded_at", -1)]),
             db.inventory_movements.create_index([("code", 1), ("recorded_at", -1)]),
             db.inventory_movements.create_index("id", unique=True),
+            db.daily_inventory_snapshots.create_index("id", unique=True),
             db.rettifiche_venduti.create_index([("codice", 1), ("created_at", -1)]),
             db.reconciliation_cases.create_index("fingerprint", unique=True),
             db.reconciliation_cases.create_index([("stato", 1), ("updated_at", -1)]),

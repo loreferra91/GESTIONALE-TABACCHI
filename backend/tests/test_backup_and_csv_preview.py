@@ -292,7 +292,9 @@ def test_daily_backup_can_continue_after_status_response(monkeypatch):
 
     scheduled, status = asyncio.run(scenario())
 
-    assert scheduled == {"backup_day": "2026-10-22", "in_progress": True}
+    assert scheduled["backup_day"] == "2026-10-22"
+    assert scheduled["in_progress"] is True
+    assert scheduled["inventory_capture"]["day"] == "2026-10-22"
     assert status["in_progress"] is False
     assert status["status"] == "READY"
 
