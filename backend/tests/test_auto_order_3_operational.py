@@ -189,6 +189,40 @@ def isolated_database(monkeypatch):
     return database
 
 
+def test_fabbisogno_preview_is_read_only_and_respects_requested_period(isolated_database):
+    db = isolated_database
+    today = datetime.now(ZoneInfo("Europe/Rome")).date()
+
+    async def seed():
+        await db.prodotti.insert_one({
+            "id": "P", "codice": "P", "descrizione": "Prodotto P",
+            "categoria": "SIGARETTE", "prezzo": 5, "giacenza_negozio": 10,
+        })
+        await db.parametri.insert_one({"nome": "GIORNI_COPERTURA_TARGET", "valore": 7})
+        await db.vendite.insert_many([
+            {"id": f"p-{n}", "codice": "P", "data": (today - timedelta(days=n)).isoformat(),
+             "quantita": 1, "canale": "NEGOZIO", "sorgente": "MANUALE"}
+            for n in range(1, 61)
+        ])
+
+    asyncio.run(seed())
+    client = TestClient(server.app)
+    response = client.get("/api/auto-order/fabbisogno", params={"giorni": 14})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["mode"] == "SIMULAZIONE_SOLA_LETTURA"
+    assert body["giorni"] == 14
+    assert body["forecast_start"] == (today + timedelta(days=1)).isoformat()
+    assert len(body["rows"][0]["daily"]) == 14
+    assert client.get("/api/auto-order/fabbisogno", params={"giorni": 15}).status_code == 422
+
+    async def unchanged():
+        assert await db.ordini_fornitore.count_documents({}) == 0
+        assert (await db.parametri.find_one({"nome": "GIORNI_COPERTURA_TARGET"}))["valore"] == 7
+
+    asyncio.run(unchanged())
+
+
 @pytest.mark.parametrize("format", ["pdf", "excel"])
 def test_31_draft_export_preserves_selection_without_saving_order(isolated_database, format):
     import openpyxl
