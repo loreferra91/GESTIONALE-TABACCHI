@@ -21,6 +21,7 @@ try:
     from .auto_order_3_service import compare_policies
     from .auto_order_3_operational import POLICY_2, POLICY_31, readiness, policy_snapshot, select_operational_rows
     from .forecasting.demand_models import NativeSalesAccumulator
+    from .forecasting.demand_preview import build_fabbisogno_preview
     from .forecasting.legacy_vending import LegacyVendingReconciler
     from .inventory_ledger import reconcile_location
     from .parameters_router import validate_parameter_set
@@ -29,6 +30,7 @@ except ImportError:  # pragma: no cover
     from auto_order_3_service import compare_policies
     from auto_order_3_operational import POLICY_2, POLICY_31, readiness, policy_snapshot, select_operational_rows
     from forecasting.demand_models import NativeSalesAccumulator
+    from forecasting.demand_preview import build_fabbisogno_preview
     from forecasting.legacy_vending import LegacyVendingReconciler
     from inventory_ledger import reconcile_location
     from parameters_router import validate_parameter_set
@@ -822,7 +824,7 @@ def create_auto_order_router(
         response["snapshot_key"] = auto_order_snapshot_key(response)
         return response
 
-    async def build_comparison(ao: Dict[str, Any]) -> Dict[str, Any]:
+    async def build_comparison(ao: Dict[str, Any], scenario_days: int | None = None) -> Dict[str, Any]:
         """Recompute authoritative 3.1 input for preview AND order confirmation."""
         db = get_database()
         today = commercial_day(ao.get("planning_day")) or datetime.now(ROME).date()
@@ -861,6 +863,23 @@ def create_auto_order_router(
                  "rebuilt_from_complete_csv": 1, "file_sha256": 1, "file_name": 1},
             ).to_list(None)
         reconciliation = reconciler.finish(ledger, columns)
+        if scenario_days is not None:
+            series, evidence = collector.finish()
+            movements = await db.inventory_movements.find(
+                {"recorded_at": {"$gte": first.isoformat()}},
+                {"_id": 0, "id": 1, "location": 1, "location_id": 1,
+                 "code": 1, "source": 1, "recorded_at": 1, "occurred_at": 1,
+                 "balance_before": 1, "balance_after": 1, "chain_status": 1,
+                 "has_gap": 1},
+            ).to_list(None)
+            preview = build_fabbisogno_preview(
+                active=ao, series=series, evidence=evidence, columns=columns,
+                movements=movements, today=today, giorni=scenario_days,
+            )
+            preview["data_quality"] = ao.get("data_quality")
+            preview["source_watermarks"] = ao.get("source_watermarks")
+            preview["legacy_vending_reconciliation"] = reconciliation
+            return preview
         capacity_by_code: Dict[str, int] = {}
         incomplete_capacity = set()
         for column in columns:
@@ -935,6 +954,12 @@ def create_auto_order_router(
     @router.get("/auto-order/confronto")
     async def confronto_auto_order():
         return await build_comparison(await get_auto_order())
+
+    @router.get("/auto-order/fabbisogno")
+    async def fabbisogno_auto_order(giorni: int = 7):
+        if giorni not in (7, 14, 30):
+            raise HTTPException(422, "Scegli 7, 14 o 30 giorni")
+        return await build_comparison(await get_auto_order(), scenario_days=giorni)
 
     def auto_order_selected_rows(
         ao: Dict[str, Any], requested: Optional[List[AutoOrderRigaIn]] = None

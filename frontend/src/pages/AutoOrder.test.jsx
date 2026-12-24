@@ -110,6 +110,69 @@ afterEach(async () => {
   delete global.IS_REACT_ACT_ENVIRONMENT;
 });
 
+const needSimulation = days => ({
+  mode: "SIMULAZIONE_SOLA_LETTURA", giorni: days,
+  forecast_start: "2026-12-24", forecast_end: "2026-12-30",
+  summary: { products: 1, demand_shop: 7, demand_vending: 3,
+    unmet_shop: 2, unmet_vending: 1, products_at_risk: 1 },
+  rows: [{ codice: "AUTO1", descrizione: "Prodotto automatico",
+    giacenza_negozio: 5, giacenza_vending: 2,
+    totals: { demand_shop: 7, demand_vending: 3, unmet_shop: 2, unmet_vending: 1 },
+    stockout_shop_date: "2026-12-29", stockout_vending_date: "2026-12-30",
+    quality: { shop: "STORICO_LIMITATO", vending: "SCORTA_NON_OSSERVABILE" },
+    availability_coverage: { shop_known_days: 10, vending_known_days: 3, history_days: 30 },
+    daily: [{ date: "2026-12-24", demand_shop: 1, demand_vending: 0.5,
+      receipt_shop: 0, stock_shop_end: 4, stock_vending_end: 1.5,
+      unmet_shop: 0, unmet_vending: 0 }],
+  }], notes: ["La consegna ha un giorno, non un'ora nota."],
+});
+
+test("simula il periodo scelto senza modificare bozza o parametri", async () => {
+  api.get.mockImplementation(url => Promise.resolve({ data: url.startsWith("/auto-order/fabbisogno?")
+    ? needSimulation(Number(new URLSearchParams(url.split("?")[1]).get("giorni")))
+    : url === "/auto-order" ? response : url === "/auto-order/forniture" ? [] : null }));
+  const selector = container.querySelector('[data-testid="ao-need-days"]');
+  expect(selector.value).toBe("7");
+  await act(async () => container.querySelector('[data-testid="ao-need-simulate"]').click());
+  expect(api.get).toHaveBeenCalledWith("/auto-order/fabbisogno?giorni=7", { timeout: 90000 });
+  expect(container.querySelector('[data-testid="ao-need-result"]').textContent).toContain("Possibile scoperto negozio");
+  expect(container.querySelector('[data-testid="ao-need-row-AUTO1"]').textContent).toContain("Scorta N/V 5 / 2");
+  await act(async () => container.querySelector('[data-testid="ao-need-row-AUTO1"] button').click());
+  expect(container.querySelector('[data-testid="ao-need-daily-AUTO1"]').textContent).toContain("24/12/2026");
+  await write(container.querySelector('[data-testid="ao-need-search"]'), "articolo assente");
+  expect(container.querySelector('[data-testid="ao-need-row-AUTO1"]')).toBeNull();
+  await write(container.querySelector('[data-testid="ao-need-search"]'), "AUTO1");
+  expect(container.querySelector('[data-testid="ao-need-row-AUTO1"]')).not.toBeNull();
+  for (const days of [14, 30]) {
+    await act(async () => { selector.value = String(days); selector.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(container.querySelector('[data-testid="ao-need-result"]')).toBeNull();
+    await act(async () => container.querySelector('[data-testid="ao-need-simulate"]').click());
+    expect(api.get).toHaveBeenCalledWith(`/auto-order/fabbisogno?giorni=${days}`, { timeout: 90000 });
+  }
+  expect(api.put).not.toHaveBeenCalled();
+  expect(api.post).not.toHaveBeenCalled();
+  expect(container.querySelector('[data-testid="ao-coverage-days"]').value).toBe("14");
+  expect(container.querySelector('[data-testid="ao-row-AUTO1"]')).not.toBeNull();
+});
+
+test("nasconde la simulazione precedente quando cambia una fornitura e richiede un nuovo calcolo", async () => {
+  const batch = { batch_key: "batch-1", stato: "INVIATO", version: 1,
+    data_consegna_prevista: "2026-12-25", righe: [] };
+  api.get.mockImplementation(url => Promise.resolve({ data: url.startsWith("/auto-order/fabbisogno?")
+    ? needSimulation(7) : url === "/auto-order" ? response
+      : url === "/auto-order/forniture" ? [batch] : null }));
+  api.patch.mockResolvedValue({ data: { ...batch, version: 2, data_consegna_prevista: "2027-01-01" } });
+  await act(async () => container.querySelector('[data-testid="ao-refresh"]').click());
+  await act(async () => container.querySelector('[data-testid="ao-need-simulate"]').click());
+  expect(container.querySelector('[data-testid="ao-need-result"]')).not.toBeNull();
+  const date = container.querySelector('input[aria-label="Arrivo previsto batch-1"]');
+  await write(date, "2027-01-01");
+  const update = [...container.querySelectorAll("button")].find(button => button.textContent === "Salva previsione");
+  expect(update).not.toBeNull();
+  await act(async () => update.click());
+  expect(container.querySelector('[data-testid="ao-need-result"]')).toBeNull();
+});
+
 test("mostra le misure separate nei dettagli del prodotto", async () => {
   const row = container.querySelector('[data-testid="ao-row-AUTO1"]');
   await act(async () => row.querySelector(".ao-details-toggle").click());
