@@ -19,6 +19,8 @@ const EMPTY_VENDING_FORM = {
 
 async function prepareVendingImage(file) {
   if (!file.type.startsWith("image/")) throw new Error("Seleziona un'immagine");
+  // The server accepts WebP directly; avoid a browser decode/re-encode for small files.
+  if (file.type === "image/webp" && file.size <= 250_000) return file;
   const objectUrl = URL.createObjectURL(file);
   try {
     const image = new Image();
@@ -81,7 +83,7 @@ export default function Vending() {
     try {
       const prepared = await prepareVendingImage(file);
       const form = new FormData();
-      form.append("file", prepared, `${code}.jpg`);
+      form.append("file", prepared, `${code}.${prepared.type === "image/webp" ? "webp" : "jpg"}`);
       const response = await api.put(`/vending/immagini/${encodeURIComponent(code)}`, form);
       setAllRows(current => current.map(row => row.codice === code
         ? { ...row, immagine_versione: response.data.immagine_versione }
