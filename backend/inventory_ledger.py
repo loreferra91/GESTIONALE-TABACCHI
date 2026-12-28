@@ -69,6 +69,49 @@ async def remove_movement(db: Any, document: dict | None) -> None:
         await db.inventory_movements.delete_one({"id": document["id"]})
 
 
+async def verified_full_vending_refill(db: Any, *, location_id: str, code: str, capacity: int) -> dict | None:
+    """Find a completed full refill followed only by continuous movements.
+
+    Earlier ledger gaps remain recorded. A full column is a new stock anchor
+    only when the refill completed and no later movement breaks its chain.
+    """
+    if capacity <= 0:
+        return None
+    anchor = await db.inventory_movements.find_one(
+        {"location": "VENDING", "location_id": location_id, "code": code,
+         "source": "RICARICA_COMPLETA", "balance_after": capacity},
+        {"_id": 0, "id": 1, "source_id": 1, "recorded_at": 1, "balance_after": 1},
+        sort=[("recorded_at", -1), ("_id", -1)],
+    )
+    if not anchor:
+        return None
+    operation = await db.vending_operations.find_one(
+        {"idempotency_key": anchor.get("source_id"), "status": "completed",
+         "operation": "RICARICA_COMPLETA"},
+        {"_id": 1},
+    )
+    if not operation:
+        return None
+    cursor = db.inventory_movements.find(
+        {"location": "VENDING", "location_id": location_id,
+         "recorded_at": {"$gte": anchor["recorded_at"]}},
+        {"_id": 0, "id": 1, "code": 1, "balance_before": 1,
+         "balance_after": 1, "chain_status": 1},
+    ).sort([("recorded_at", 1), ("_id", 1)])
+    found = False
+    balance = capacity
+    async for movement in cursor:
+        if not found:
+            if movement.get("id") == anchor.get("id"):
+                found = True
+            continue
+        if (movement.get("code") != code or movement.get("chain_status") != "CONTINUOUS"
+                or movement.get("balance_before") != balance):
+            return None
+        balance = movement.get("balance_after")
+    return anchor if found else None
+
+
 async def reconcile_location(db: Any, *, location: str, location_id: str) -> dict:
     """Compare current stock with the newest recorded movement, without changing data."""
     if location == "VENDING":
@@ -84,6 +127,14 @@ async def reconcile_location(db: Any, *, location: str, location_id: str) -> dic
         {"_id": 0, "recorded_at": 1, "balance_after": 1, "chain_status": 1, "has_gap": 1, "code": 1},
         sort=[("recorded_at", -1), ("_id", -1)],
     )
+    rebaseline = None
+    if (location == "VENDING" and current and newest and newest.get("has_gap")
+            and newest.get("code") == current.get("codice")
+            and stock == newest.get("balance_after")):
+        rebaseline = await verified_full_vending_refill(
+            db, location_id=location_id, code=str(current.get("codice") or ""),
+            capacity=int(current.get("capacita_max") or 0),
+        )
     if not current:
         status = "UBICAZIONE_ASSENTE"
     elif location == "VENDING" and int(current.get("capacita_max") or 0) > 0 and stock > int(current["capacita_max"]):
@@ -94,6 +145,8 @@ async def reconcile_location(db: Any, *, location: str, location_id: str) -> dic
         status = "PRODOTTO_CAMBIATO"
     elif stock != newest["balance_after"]:
         status = "SALDO_DIVERGENTE"
+    elif rebaseline:
+        status = "COERENTE_DA_RICARICA_COMPLETA"
     elif newest.get("has_gap") or newest["chain_status"] == "UNRECORDED_CHANGE":
         status = "LACUNA_STORICA"
     else:
@@ -107,6 +160,8 @@ async def reconcile_location(db: Any, *, location: str, location_id: str) -> dic
         "last_recorded_at": newest.get("recorded_at") if newest else None,
         "capacity": current.get("capacita_max") if current and location == "VENDING" else None,
         "status": status,
+        "historical_gap_before_full_refill": bool(rebaseline),
+        "full_refill_at": rebaseline.get("recorded_at") if rebaseline else None,
     }
 
 
