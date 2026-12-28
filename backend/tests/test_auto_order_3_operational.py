@@ -19,7 +19,7 @@ os.environ.setdefault("DB_NAME", "gestionale_test")
 
 from backend import server
 from backend.auto_order_3_operational import (
-    POLICY_2, POLICY_31, policy_snapshot, readiness, select_operational_rows,
+    POLICY_2, POLICY_31, apply_stock_register_drifts, policy_snapshot, readiness, select_operational_rows,
 )
 from backend.auto_order_router import AutoOrderConfermaIn, AutoOrderRigaIn
 
@@ -117,6 +117,36 @@ def test_readiness_rejects_31_when_quality_suppresses_a_needed_product():
         quantita_2=0, fabbisogno_netto=0, data_rischio_esaurimento=None
     )
     assert readiness(ao, comparison)["operational_ready"] is True
+
+
+def test_late_stock_drift_suspends_quantity_and_explains_blocker():
+    comparison = fixture_comparison(rows=[{
+        "codice": "AMMS632", "quantita_2": 0, "fabbisogno_netto": 12,
+        "quantita_calcolata_3_1": 20, "quantita_ordinabile_3_1": 20,
+        "quantita_suggerita": 20, "qualita_previsione": "OSSERVABILE",
+        "anomalie": [], "motivi_blocco_3_1": [], "ordini_pendenti": 0,
+        "costo_acquisto_stimato": None, "valore_listino": 116,
+        "simulazione_3": {"stockout_date": None, "ending_stock": 8},
+        "predicted_stockout_date": "2027-01-02", "expected_inventory_at_horizon": -12,
+        "stato": "ORDINA", "motivazione": "Fabbisogno netto 12.",
+    }], summary={
+        "pieces_3": 20, "pieces_3_blocked": 0, "products_3_blocked": 0,
+        "supplementary_orders": 0, "known_purchase_cost": 0,
+        "missing_purchase_costs": 1, "simulated_stockouts_3": 0,
+        "mean_positive_ending_stock_3": 8,
+    })
+    apply_stock_register_drifts(comparison, {"AMMS632": ["NEGOZIO:AMMS632:SALDO_DIVERGENTE"]})
+    row = comparison["rows"][0]
+    assert row["quantita_calcolata_3_1"] == 20
+    assert row["quantita_ordinabile_3_1"] == row["quantita_suggerita"] == 0
+    assert row["motivi_blocco_3_1"] == row["anomalie"]
+    assert comparison["summary"]["pieces_3"] == 0
+    assert comparison["summary"]["pieces_3_blocked"] == 20
+    assert comparison["summary"]["products_3_blocked"] == 1
+    assert comparison["summary"]["missing_purchase_costs"] == 0
+    assert comparison["summary"]["simulated_stockouts_3"] == 1
+    assert not readiness(fixture_ao(), comparison)["operational_ready"]
+    assert "SALDO_DIVERGENTE" in readiness(fixture_ao(), comparison)["operational_blockers"][-1]
 
 
 def test_31_selector_allows_verified_supplementary_order_not_unbounded_override():

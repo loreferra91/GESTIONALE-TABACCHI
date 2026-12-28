@@ -19,7 +19,7 @@ from pymongo.errors import DuplicateKeyError
 try:
     from .auto_order_planning import ROME, commercial_day, is_orderable_product, pending_by_code, projected_shortage, reconcile_sales, rounded_order_quantity
     from .auto_order_3_service import compare_policies
-    from .auto_order_3_operational import POLICY_2, POLICY_31, readiness, policy_snapshot, select_operational_rows
+    from .auto_order_3_operational import POLICY_2, POLICY_31, apply_stock_register_drifts, readiness, policy_snapshot, select_operational_rows
     from .forecasting.demand_models import NativeSalesAccumulator
     from .forecasting.demand_preview import build_fabbisogno_preview
     from .forecasting.legacy_vending import LegacyVendingReconciler
@@ -28,7 +28,7 @@ try:
 except ImportError:  # pragma: no cover
     from auto_order_planning import ROME, commercial_day, is_orderable_product, pending_by_code, projected_shortage, reconcile_sales, rounded_order_quantity
     from auto_order_3_service import compare_policies
-    from auto_order_3_operational import POLICY_2, POLICY_31, readiness, policy_snapshot, select_operational_rows
+    from auto_order_3_operational import POLICY_2, POLICY_31, apply_stock_register_drifts, readiness, policy_snapshot, select_operational_rows
     from forecasting.demand_models import NativeSalesAccumulator
     from forecasting.demand_preview import build_fabbisogno_preview
     from forecasting.legacy_vending import LegacyVendingReconciler
@@ -944,9 +944,10 @@ def create_auto_order_router(
                 return await check_stock_register(row)
 
         drifts = await asyncio.gather(*(bounded_check(row) for row in rows_to_check))
-        for row, drift in zip(rows_to_check, drifts):
-            if drift:
-                row.setdefault("anomalie", []).append("Registro scorte: " + ", ".join(drift))
+        apply_stock_register_drifts(
+            result,
+            {str(row["codice"]): drift for row, drift in zip(rows_to_check, drifts) if drift},
+        )
         result.update(readiness(ao, result))
         result["policy_snapshot_key"] = policy_snapshot(ao, result)
         return result

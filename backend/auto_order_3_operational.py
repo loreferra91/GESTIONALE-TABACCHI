@@ -16,6 +16,46 @@ POLICY_2 = "AUTO_ORDER_2"
 POLICY_31 = "AUTO_ORDER_3_1"
 
 
+def apply_stock_register_drifts(comparison: dict, drifts_by_code: dict[str, list[str]]) -> None:
+    """Apply late stock checks before exposing orderable quantities and totals."""
+    if not drifts_by_code:
+        return
+    rows = comparison.get("rows") or []
+    for row in rows:
+        drift = drifts_by_code.get(str(row.get("codice"))) or []
+        if not drift:
+            continue
+        reason = "Registro scorte: " + ", ".join(drift)
+        row["anomalie"] = sorted(set([*(row.get("anomalie") or []), reason]))
+        row["motivi_blocco_3_1"] = sorted(set([*(row.get("motivi_blocco_3_1") or []), reason]))
+        row["quantita_ordinabile_3_1"] = 0
+        row["quantita_suggerita"] = 0
+        if row.get("stato") != "CONTROLLO URGENTE":
+            row["stato"] = "CONTROLLO MANUALE"
+        row["motivazione"] = (row.get("motivazione") or "") + " Proposta sospesa: " + reason + "."
+        row["simulazione_3"] = {
+            "stockout_date": row.get("predicted_stockout_date"),
+            "ending_stock": row.get("expected_inventory_at_horizon"),
+        } if row.get("simulazione_3") is not None else None
+        row["costo_acquisto_stimato"] = 0 if row.get("costo_acquisto_stimato") is not None else None
+        row["valore_listino"] = 0
+
+    summary = comparison.get("summary") or {}
+    summary["pieces_3"] = sum(int(row.get("quantita_suggerita") or 0) for row in rows)
+    summary["pieces_3_blocked"] = sum(
+        int(row.get("quantita_calcolata_3_1") or 0) - int(row.get("quantita_ordinabile_3_1") or 0)
+        for row in rows
+    )
+    summary["products_3_blocked"] = sum(bool(row.get("quantita_calcolata_3_1") and row.get("motivi_blocco_3_1")) for row in rows)
+    summary["supplementary_orders"] = sum(bool(row.get("quantita_suggerita") and row.get("ordini_pendenti")) for row in rows)
+    summary["known_purchase_cost"] = round(sum(row.get("costo_acquisto_stimato") or 0 for row in rows), 2)
+    summary["missing_purchase_costs"] = sum(bool(row.get("quantita_suggerita") and row.get("costo_acquisto_stimato") is None) for row in rows)
+    if summary.get("simulated_stockouts_3") is not None:
+        summary["simulated_stockouts_3"] = sum(bool(row.get("simulazione_3") and row["simulazione_3"].get("stockout_date")) for row in rows)
+    if summary.get("mean_positive_ending_stock_3") is not None and rows:
+        summary["mean_positive_ending_stock_3"] = round(sum(max(0, row["simulazione_3"]["ending_stock"]) for row in rows) / len(rows), 2)
+
+
 def readiness(ao: dict, comparison: dict) -> dict:
     params = ao.get("parametri") or {}
     reasons = []
@@ -47,9 +87,14 @@ def readiness(ao: dict, comparison: dict) -> dict:
     ]
     if unverified_needs:
         examples = ", ".join(str(row.get("codice")) for row in unverified_needs[:3])
+        detail = (
+            f" Dettaglio {unverified_needs[0].get('codice')}: "
+            + "; ".join(unverified_needs[0].get("anomalie") or [unverified_needs[0].get("qualita_previsione") or "qualità non verificata"])
+            + "."
+        ) if len(unverified_needs) == 1 else ""
         reasons.append(
             f"{len(unverified_needs)} articoli con fabbisogno o rischio non certificabili in 3.1"
-            f" (es. {examples}). Verificare le anomalie e usare Auto-Order 2.0 nel frattempo."
+            f" (es. {examples}).{detail} Verificare le anomalie e usare Auto-Order 2.0 nel frattempo."
         )
     eligible = sum(
         1 for row in comparison.get("rows") or []
