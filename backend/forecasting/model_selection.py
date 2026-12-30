@@ -19,6 +19,24 @@ def rotation_class(history: list[int], created_recently: bool = False) -> str:
     return "NORMAL MOVER"
 
 
+def recent_sales_acceleration(history: list[int]) -> dict:
+    """Describe a material change in complete-day sales without predicting lost sales."""
+    if len(history) < 28:
+        return {"observable": False, "accelerating": False}
+    recent = sum(history[-7:])
+    previous = sum(history[-28:-7])
+    recent_rate = recent / 7
+    previous_rate = previous / 21
+    accelerating = (
+        recent >= 5 and recent_rate - previous_rate >= 0.5
+        and (previous_rate == 0 or recent_rate >= previous_rate * 1.75)
+    )
+    return {"observable": True, "accelerating": accelerating,
+            "last_7_days": recent, "previous_21_days": previous,
+            "recent_daily_rate": round(recent_rate, 3),
+            "previous_daily_rate": round(previous_rate, 3)}
+
+
 def rolling_backtest(history: list[int], *, min_train: int = 30, origins: int = 28,
                      short: int = 10, long: int = 30, weight: float = .7) -> dict:
     end = len(history)

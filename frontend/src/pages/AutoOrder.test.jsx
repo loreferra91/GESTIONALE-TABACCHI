@@ -127,6 +127,37 @@ const needSimulation = days => ({
   }], notes: ["La consegna ha un giorno, non un'ora nota."],
 });
 
+test("porta in evidenza una possibile svista senza cambiare la bozza", async () => {
+  const secondOpinion = {
+    mode: "CONFRONTO_SENZA_CONFERMA", operational_ready: false,
+    operational_blockers: ["Prova operativa ancora necessaria"],
+    native_history_days: 90, summary: {},
+    rows: [{ codice: "AMMS100", descrizione: "Prodotto manuale test",
+      lotto_ordine: 10, quantita_2: 0, quantita_calcolata_3_1: 30,
+      quantita_ordinabile_3_1: 30, qualita_previsione: "OSSERVABILE",
+      anomalie: [], andamento_vendite: { NEGOZIO: {
+        accelerating: true, last_7_days: 14, previous_21_days: 3,
+      } } }],
+  };
+  api.get.mockImplementation(url => Promise.resolve({ data: url === "/auto-order" ? {
+    ...response, parametri: { ...response.parametri, AUTO_ORDER_LEAD_TIME_GG: 2, AUTO_ORDER_REVIEW_PERIOD_GG: 7 },
+  }
+    : url === "/auto-order/confronto" ? secondOpinion
+      : url === "/auto-order/forniture" ? [] : null }));
+  await act(async () => container.querySelector('[data-testid="ao-refresh"]').click());
+  const alert = container.querySelector('[data-testid="ao-review-AMMS100"]');
+  expect(alert.textContent).toContain("Vendite negozio in accelerazione");
+  expect(alert.textContent).toContain("La bozza contiene 0 pezzi");
+  expect(container.querySelector('[data-testid="ao-row-AUTO1"]')).not.toBeNull();
+  await act(async () => container.querySelector('[data-testid="ao-conferma"]').click());
+  const submit = [...container.querySelectorAll("button")].find(button => button.textContent === "Crea ordine fornitore");
+  expect(container.querySelector('[data-testid="ao-review-confirmation"]').textContent).toContain("AMMS100");
+  expect(submit.disabled).toBe(true);
+  await act(async () => container.querySelector('[data-testid="ao-acknowledge-review"]').click());
+  expect(submit.disabled).toBe(false);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
 test("simula il periodo scelto senza modificare bozza o parametri", async () => {
   api.get.mockImplementation(url => Promise.resolve({ data: url.startsWith("/auto-order/fabbisogno?")
     ? needSimulation(Number(new URLSearchParams(url.split("?")[1]).get("giorni")))

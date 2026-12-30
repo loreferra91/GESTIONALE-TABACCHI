@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import ConfirmDialog from "../components/ConfirmDialog";
 import { ChevronDown, Plus, Trash2 } from "lucide-react";
 import { shortCategory } from "../lib/categories";
+import { reviewOrder } from "../lib/orderReview";
 import "./AutoOrder.css";
 
 const receiptDateLabel = value => {
@@ -80,6 +81,7 @@ export default function AutoOrder() {
   const [acknowledgePartial, setAcknowledgePartial] = useState(false);
   const [partialReason, setPartialReason] = useState("");
   const [acknowledgeExcess, setAcknowledgeExcess] = useState(false);
+  const [acknowledgeReview, setAcknowledgeReview] = useState(false);
   const draftRowsRef = useRef([]);
   const originalDraftRef = useRef("[]");
   const allRighe = draftRows.filter(row => !excludedCategories.includes(row.categoria));
@@ -94,6 +96,9 @@ export default function AutoOrder() {
   const totaleCategoria = ordiniCategoria.reduce((totale, r) => totale + (r.totale || 0), 0);
   const missingCosts = ordiniCategoria.filter(row => row.costo_unitario_acquisto == null).length;
   const knownCost = ordiniCategoria.reduce((sum, row) => sum + (row.costo_unitario_acquisto == null ? 0 : Number(row.costo_unitario_acquisto) * Number(row.qta_da_ordinare || 0)), 0);
+  const scheduleReady = Number(data?.parametri?.AUTO_ORDER_WEEKLY_FRIDAY) === 1 ||
+    (Number(data?.parametri?.AUTO_ORDER_LEAD_TIME_GG) > 0 && Number(data?.parametri?.AUTO_ORDER_REVIEW_PERIOD_GG) > 0);
+  const reviewAlerts = reviewOrder(comparison, allRighe, data?.data_quality, scheduleReady);
   const coperturaMin = data?.parametri?.GIORNI_COPERTURA_MIN || 7;
   const breveGg = data?.finestra_breve_gg || 10;
   const lungoGg = data?.finestra_lunga_gg || 30;
@@ -466,6 +471,23 @@ export default function AutoOrder() {
       </div>
       <p className="mb-4 text-sm text-slate-600">Costo acquisto stimato: <b>{missingCosts ? missingCosts === ordiniCategoria.length ? "non disponibile" : `${formatEur(knownCost)} (parziale)` : formatEur(knownCost)}</b>{missingCosts ? ` · ${missingCosts} articoli senza costo unitario` : ""}.</p>
 
+      {data && <Card className="mb-5 p-4" data-testid="ao-order-review">
+        <h2 className="text-lg font-bold text-slate-900">Controllo sviste sull’ordine</h2>
+        <p className="mt-1 text-sm text-slate-600">La previsione alternativa confronta la bozza con l’andamento delle vendite e il rischio prima della consegna. Sono segnali da verificare: non cambiano la bozza né autorizzano quantità automaticamente.</p>
+        {!scheduleReady && <p className="mt-2 text-sm text-amber-800">Calendario fornitore incompleto: il controllo mostra gli andamenti delle vendite, ma sospende il confronto delle quantità.</p>}
+        {supplierChanged ? <p className="mt-3 text-sm font-semibold text-amber-800">Dati di pianificazione modificati. Ricalcola per aggiornare il controllo.</p>
+          : comparisonError ? <p role="status" className="mt-3 text-sm font-semibold text-amber-800">Controllo non disponibile: {comparisonError}</p>
+          : !comparison ? <p className="mt-3 text-sm text-slate-600">Controllo in corso…</p>
+          : reviewAlerts.length ? <>
+            <p className="mt-3 text-sm font-semibold text-amber-900">{reviewAlerts.length} {reviewAlerts.length === 1 ? "articolo da verificare" : "articoli da verificare"} prima di salvare l’ordine.</p>
+            <ul className="mt-2 space-y-2" data-testid="ao-review-alerts">{reviewAlerts.slice(0, 10).map(alert => <li key={alert.codice} data-testid={`ao-review-${alert.codice}`} className={`rounded border p-3 text-sm ${alert.priority === 3 ? "border-red-300 bg-red-50 text-red-950" : "border-amber-300 bg-amber-50 text-amber-950"}`}>
+              <b>{alert.descrizione}</b> <span className="font-mono text-xs">{alert.codice}</span>
+              <ul className="mt-1 list-disc pl-5">{alert.reasons.map((reason, index) => <li key={index}>{reason}</li>)}</ul>
+            </li>)}</ul>
+            {reviewAlerts.length > 10 && <p className="mt-2 text-sm text-slate-700">Altri {reviewAlerts.length - 10} articoli da verificare. Rivedi il confronto dettagliato qui sotto.</p>}
+          </> : <p className="mt-3 text-sm text-slate-600">Nessuna segnalazione dai controlli disponibili.</p>}
+      </Card>}
+
       <Card className="mb-5 p-4" data-testid="ao-need-simulation">
         <h2 className="text-lg font-bold text-slate-900">Quanti pezzi potrebbero servire?</h2>
         <p className="mt-1 text-sm text-slate-600">Scegli quanti giorni vuoi vedere. La stima usa le vendite passate e le scorte attuali di negozio e distributore automatico. Mostra anche i pezzi che potrebbero mancare. Non cambia ordini, impostazioni o scorte.</p>
@@ -526,7 +548,7 @@ export default function AutoOrder() {
         <button data-testid="ao-excel" onClick={() => downloadOrder("excel")} disabled={!ordiniCategoria.length || invalidRows.length > 0 || (excessRows.length > 0 && !savedCurrentBatch) || supplierChanged || Boolean(error)} className="border border-slate-900 bg-white text-slate-900 rounded-md px-4 py-2 text-sm hover:bg-slate-50 transition-colors disabled:opacity-40">
           Esporta Excel fornitore
         </button>
-        <button data-testid="ao-conferma" onClick={() => { setAcknowledgeExcess(false); setAcknowledgePartial(false); setPartialReason(""); setConfirmOpen(true); }} disabled={!allRighe.length || confirming || alreadyConfirmed || supplierChanged || Boolean(error) || invalidRows.length > 0 || data?.data_quality === "DATI_INCOERENTI" || (orderPolicy === "AUTO_ORDER_3_1" && (!comparison?.operational_ready || !comparison?.policy_snapshot_key))} title={alreadyConfirmed ? "Proposta gia confermata" : invalidRows.length ? "Correggi le quantità e i lotti" : supplierChanged ? "Ricalcola dopo la modifica dei dati" : ""} className="bg-slate-900 text-white rounded-md px-4 py-2 text-sm hover:bg-slate-800 transition-colors disabled:opacity-40">
+        <button data-testid="ao-conferma" onClick={() => { setAcknowledgeReview(false); setAcknowledgeExcess(false); setAcknowledgePartial(false); setPartialReason(""); setConfirmOpen(true); }} disabled={!allRighe.length || confirming || alreadyConfirmed || supplierChanged || Boolean(error) || invalidRows.length > 0 || data?.data_quality === "DATI_INCOERENTI" || (orderPolicy === "AUTO_ORDER_3_1" && (!comparison?.operational_ready || !comparison?.policy_snapshot_key))} title={alreadyConfirmed ? "Proposta gia confermata" : invalidRows.length ? "Correggi le quantità e i lotti" : supplierChanged ? "Ricalcola dopo la modifica dei dati" : ""} className="bg-slate-900 text-white rounded-md px-4 py-2 text-sm hover:bg-slate-800 transition-colors disabled:opacity-40">
           {confirming ? "Salvataggio..." : alreadyConfirmed ? "Ordine fornitore salvato" : "Salva ordine fornitore"}
         </button>
         <button data-testid="ao-toggle-excluded" onClick={() => setMostraEsclusi(v => !v)} className="border border-slate-300 bg-white text-slate-900 rounded-md px-4 py-2 text-sm hover:bg-slate-50 transition-colors">
@@ -812,11 +834,16 @@ export default function AutoOrder() {
         title={`Confermare Auto-Order ${orderPolicy === "AUTO_ORDER_3_1" ? "3.1" : "2.0"}?`}
         confirmLabel="Crea ordine fornitore"
         loading={confirming}
-        confirmDisabled={(excessRows.length > 0 && !acknowledgeExcess) || (data?.data_quality === "DATI_PARZIALI" && (!acknowledgePartial || partialReason.trim().length < 10))}
+        confirmDisabled={(reviewAlerts.length > 0 && !acknowledgeReview) || (excessRows.length > 0 && !acknowledgeExcess) || (data?.data_quality === "DATI_PARZIALI" && (!acknowledgePartial || partialReason.trim().length < 10))}
         onCancel={() => setConfirmOpen(false)}
         onConfirm={conferma}
       >
         <p>Politica selezionata: <b>{orderPolicy === "AUTO_ORDER_3_1" ? "Auto-Order 3.1 (validazione server)" : "Auto-Order 2.0 (fallback)"}</b>. Verranno create <b>{formatNum(allRighe.length)}</b> righe ordine fornitore per un totale di <b>{formatEur(allRighe.reduce((sum, row) => sum + (row.totale || 0), 0))}</b>.</p>
+        {reviewAlerts.length > 0 && <div className="mt-3 rounded border border-amber-300 bg-amber-50 p-3 text-sm" data-testid="ao-review-confirmation">
+          <p className="font-semibold">Il controllo sviste segnala {reviewAlerts.length} {reviewAlerts.length === 1 ? "articolo" : "articoli"} da verificare:</p>
+          <ul className="mt-2 max-h-32 list-disc overflow-y-auto pl-5">{reviewAlerts.map(alert => <li key={alert.codice}>{alert.descrizione} ({alert.codice}): {alert.reasons.join(" ")}</li>)}</ul>
+          <label className="mt-3 flex items-start gap-2"><input data-testid="ao-acknowledge-review" type="checkbox" checked={acknowledgeReview} onChange={event => setAcknowledgeReview(event.target.checked)} /> Ho verificato queste segnalazioni e confermo la bozza.</label>
+        </div>}
         {excessRows.length > 0 && <div className="mt-3 rounded border border-amber-300 bg-amber-50 p-3 text-sm">
           <p className="font-semibold">Hai aumentato {excessRows.length} quantità rispetto alla proposta 3.1:</p>
           <ul className="mt-2 max-h-32 list-disc overflow-y-auto pl-5">{excessRows.map(row => <li key={row.codice}>{row.descrizione || row.codice}: {row.quantita_3_1_massima || 0} → {row.qta_da_ordinare}</li>)}</ul>

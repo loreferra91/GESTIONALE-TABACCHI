@@ -7,13 +7,13 @@ try:
     from .auto_order_supplier_schedule import ROME, friday_delivery_schedule
     from .auto_order_planning import commercial_day
     from .forecasting.demand_models import NativeSalesAccumulator, native_daily_series
-    from .forecasting.model_selection import choose_forecast, ml_backtest_gate
+    from .forecasting.model_selection import choose_forecast, ml_backtest_gate, recent_sales_acceleration
     from .replenishment.planning import plan_inventory
 except ImportError:  # direct ASGI module import from backend/
     from auto_order_supplier_schedule import ROME, friday_delivery_schedule
     from auto_order_planning import commercial_day
     from forecasting.demand_models import NativeSalesAccumulator, native_daily_series
-    from forecasting.model_selection import choose_forecast, ml_backtest_gate
+    from forecasting.model_selection import choose_forecast, ml_backtest_gate, recent_sales_acceleration
     from replenishment.planning import plan_inventory
 
 
@@ -63,6 +63,11 @@ def compare_policies(active: dict, native_sales: list[dict], *, now: datetime | 
         product_days = max(1, product_days)
         shop_history = channels["NEGOZIO"][-product_days:]
         vending_history = channels["VENDING"][-product_days:]
+        # Today's sales are incomplete; compare only full commercial days.
+        sales_trend = {
+            "NEGOZIO": recent_sales_acceleration(shop_history[:-1]),
+            "VENDING": recent_sales_acceleration(vending_history[:-1]),
+        }
         shop = choose_forecast(shop_history, short=short, long=long, weight=weight,
                                created_recently=created_recently, allow_ml=allow_ml)
         vending = choose_forecast(vending_history, short=short, long=long, weight=weight,
@@ -189,6 +194,7 @@ def compare_policies(active: dict, native_sales: list[dict], *, now: datetime | 
             "classe_rotazione": shop["class"] if sum(shop_history) >= sum(vending_history) else vending["class"],
             "giorni_storico_osservabile": product_days,
             "giorni_con_vendite": info["sale_days"], "fonti": info["sources"],
+            "andamento_vendite": sales_trend,
             "anomalie": sorted(set(issues)), "backtest_negozio": shop["backtest"],
             "backtest_vending": vending["backtest"],
             "giacenza_negozio": stock_shop, "giacenza_vending": stock_vending,
