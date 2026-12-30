@@ -6,11 +6,33 @@ import pytest
 from backend.auto_order_3_service import compare_policies
 from backend.forecasting.demand_models import NativeSalesAccumulator, native_daily_series
 from backend.forecasting.demand_models import ridge_regression
-from backend.forecasting.model_selection import choose_forecast, rolling_backtest, rotation_class, ml_backtest_gate
+from backend.forecasting.model_selection import choose_forecast, rolling_backtest, rotation_class, ml_backtest_gate, recent_sales_acceleration
 from backend.replenishment.planning import plan_inventory
 
 
 TODAY = date(2026, 11, 10)
+
+
+def test_sales_acceleration_uses_complete_days_and_requires_material_change():
+    flat = recent_sales_acceleration([1] * 28)
+    assert flat["observable"] is True
+    assert flat["accelerating"] is False
+    assert recent_sales_acceleration([0] * 20)["observable"] is False
+    history = [0] * 21 + [2] * 7
+    assert recent_sales_acceleration(history)["accelerating"] is True
+    active = {
+        "planning_day": TODAY.isoformat(),
+        "parametri": {"AUTO_ORDER_LEAD_TIME_GG": 2, "AUTO_ORDER_REVIEW_PERIOD_GG": 7},
+        "righe": [], "esclusi": [{"codice": "P", "giacenza_negozio": 1,
+                                 "giacenza_vending": 0, "lotto_ordine": 1}],
+    }
+    sales = [{"codice": "P", "data": (TODAY - timedelta(days=day)).isoformat(),
+              "canale": "NEGOZIO", "quantita": 2 if day <= 7 else 0}
+             for day in range(90)]
+    trend = compare_policies(active, sales)["rows"][0]["andamento_vendite"]["NEGOZIO"]
+    assert trend["last_7_days"] == 14
+    assert trend["previous_21_days"] == 0
+    assert trend["accelerating"] is True
 
 
 def test_new_product_does_not_inherit_other_products_history():
