@@ -48,6 +48,9 @@ const GROUPS = [
     icon: ClipboardText,
     items: [
       { to: "/auto-order", label: "Auto-Order", icon: ShoppingCart, testid: "nav-auto-order" },
+      ...(process.env.REACT_APP_AUTO_ORDER_PERFORMANCE_ENABLED === "1" ? [
+        { to: "/auto-order/performance", label: "Performance Auto-Order", icon: ChartBar, testid: "nav-auto-order-performance" },
+      ] : []),
       { to: "/ordini", label: "Storico ordini", icon: ClockCounterClockwise, testid: "nav-ordini" },
       { to: "/giacenze-reali", label: "Giacenze reali", icon: Archive, testid: "nav-real-stock" },
       { to: "/smart-venue", label: "SMARTV VENUE", icon: ArrowsLeftRight, testid: "nav-smart-venue" },

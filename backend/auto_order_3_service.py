@@ -17,7 +17,8 @@ except ImportError:  # direct ASGI module import from backend/
     from replenishment.planning import plan_inventory
 
 
-def compare_policies(active: dict, native_sales: list[dict], *, now: datetime | None = None) -> dict:
+def compare_policies(active: dict, native_sales: list[dict], *, now: datetime | None = None,
+                     include_exact_demand: bool = False) -> dict:
     today = commercial_day(active.get("planning_day")) or date.today()
     first = today - timedelta(days=89)
     if isinstance(native_sales, NativeSalesAccumulator):
@@ -220,6 +221,9 @@ def compare_policies(active: dict, native_sales: list[dict], *, now: datetime | 
             "valore_listino": round(float(old.get("prezzo") or 0) * suggested, 2),
             "stato": "CONTROLLO URGENTE" if delayed_receipt_risk else "CONTROLLO MANUALE" if block_reasons else "ORDINA" if suggested else "MONITORA",
             "motivazione": " ".join(reasons), **plan,
+            **({"_exact_daily_shop": shop["daily"],
+                "_exact_daily_vending": vending["daily"],
+                "_vending_capacity": vending_capacity} if include_exact_demand else {}),
         })
     errors_by_class = {}
     for row in rows:

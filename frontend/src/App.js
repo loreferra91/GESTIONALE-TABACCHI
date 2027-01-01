@@ -8,6 +8,7 @@ import Listino from "./pages/Listino";
 import Vending from "./pages/Vending";
 import Vendite from "./pages/Vendite";
 import AutoOrder from "./pages/AutoOrder";
+import AutoOrderPerformance from "./pages/AutoOrderPerformance";
 import Ordini from "./pages/Ordini";
 import Cassa from "./pages/Cassa";
 import Versamenti from "./pages/Versamenti";
@@ -71,6 +72,9 @@ function App() {
           <Route path="/giacenze-reali" element={<GiacenzeReali />} />
           <Route path="/vendite" element={<Vendite />} />
           <Route path="/auto-order" element={<AutoOrder />} />
+          {process.env.REACT_APP_AUTO_ORDER_PERFORMANCE_ENABLED === "1" && (
+            <Route path="/auto-order/performance" element={<AutoOrderPerformance />} />
+          )}
           <Route path="/anomalie" element={<Anomalie />} />
           <Route path="/carico" element={<Carico />} />
           <Route path="/ordini" element={<Ordini />} />

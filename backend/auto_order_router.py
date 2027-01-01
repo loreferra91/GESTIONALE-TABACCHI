@@ -368,8 +368,13 @@ def create_auto_order_router(
         await record_audit_event("MODIFICATO", "ORDINE_FORNITORE", batch["id"], prima=batch, dopo=updated)
         return updated
 
-    @router.get("/auto-order")
-    async def auto_order():
+    async def auto_order(*, decision_at: Optional[datetime] = None):
+        # Offline certification can replay an exported snapshot at its original
+        # decision instant. HTTP callers use the live clock as before.
+        decision_at = decision_at or datetime.now(ROME)
+        if decision_at.tzinfo is None:
+            raise ValueError("decision_at must include a timezone")
+        decision_at = decision_at.astimezone(ROME)
         db = get_database()
         try:
             params = await get_params()
@@ -383,7 +388,7 @@ def create_auto_order_router(
         )
         peso_breve = max(0.0, min(1.0, float(param_value(params, "AUTO_ORDER_PESO_BREVE", 0.70))))
         peso_lungo = 1.0 - peso_breve
-        reference_day = datetime.now(ROME).date()
+        reference_day = decision_at.date()
         before_tomorrow = (reference_day + timedelta(days=1)).isoformat()
         valid_iso_date = {"$regex": r"^\d{4}-\d{2}-\d{2}", "$lt": before_tomorrow}
         latest_app, latest_csv = await asyncio.gather(
@@ -498,7 +503,7 @@ def create_auto_order_router(
         lead_time = int(params.get("AUTO_ORDER_LEAD_TIME_GG") or 0)
         review_period = int(params.get("AUTO_ORDER_REVIEW_PERIOD_GG") or 0)
         planning_days = lead_time + review_period if lead_time > 0 else int(gg_target)
-        planning_today = datetime.now(ROME).date()
+        planning_today = decision_at.date()
         pending = {}
         orders_version = hashlib.sha256(b"[]").hexdigest()
         if hasattr(db, "ordini_fornitore") and hasattr(db, "ordini_fornitore_righe"):
@@ -824,7 +829,13 @@ def create_auto_order_router(
         response["snapshot_key"] = auto_order_snapshot_key(response)
         return response
 
-    async def build_comparison(ao: Dict[str, Any], scenario_days: int | None = None) -> Dict[str, Any]:
+    @router.get("/auto-order")
+    async def auto_order_http():
+        return await auto_order()
+
+    async def build_comparison(ao: Dict[str, Any], scenario_days: int | None = None,
+                               *, decision_at: Optional[datetime] = None,
+                               include_exact_demand: bool = False) -> Dict[str, Any]:
         """Recompute authoritative 3.1 input for preview AND order confirmation."""
         db = get_database()
         today = commercial_day(ao.get("planning_day")) or datetime.now(ROME).date()
@@ -908,7 +919,8 @@ def create_auto_order_router(
             "righe": [with_capacity(row) for row in ao.get("righe", [])],
             "esclusi": [with_capacity(row) for row in ao.get("esclusi", [])],
         }
-        result = compare_policies(active, collector)
+        result = compare_policies(active, collector, now=decision_at,
+                                  include_exact_demand=include_exact_demand)
         result["legacy_vending_reconciliation"] = reconciliation
         # A covered ledger with a gap makes the 3.1 proposal non-certifiable.
         # No-history locations remain neutral during gradual adoption.
