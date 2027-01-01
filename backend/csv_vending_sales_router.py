@@ -124,6 +124,35 @@ def create_csv_vending_sales_router(
         payload = ["DEBIT_ALL_PENDING_V1", hashlib.sha256(content).hexdigest(), pagamento, evidence]
         return hashlib.sha256(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
 
+    def ambiguous_columns_reconciliation(parsed, content, pagamento):
+        """Allow an explicit, per-column decision for sales older than nonphysical stock."""
+        stock = parsed["stock"]
+        if (parsed["errori"] or not stock["colonne_riferimento_giacenza_ambiguo"]
+                or stock["colonne_non_trovate"] or stock["colonne_senza_riferimento_giacenza"]
+                or stock["colonne_vendite_precedenti_alla_giacenza"] or stock["errori_giacenza"]):
+            return None
+        columns = []
+        evidence = []
+        for code in stock["colonne_riferimento_giacenza_ambiguo"]:
+            blocked = [row for row in parsed["righe"] if row["colonna"] == code
+                       and row["giacenza_motivo"] == "RIFERIMENTO_GIACENZA_NON_FISICO"]
+            if not blocked:
+                return None
+            sample = blocked[0]
+            if type(sample.get("giacenza_attuale")) is not int or sample["giacenza_attuale"] < 0:
+                return None
+            columns.append({"colonna": code, "vendite": len(blocked),
+                            "giacenza": sample["giacenza_attuale"],
+                            "riferimento": sample.get("giacenza_rilevata_il")})
+        for row in parsed["righe"]:
+            evidence.append([row["csv_event_key"], row["giacenza_motivo"],
+                             row["giacenza_versione"], row["giacenza_attuale"],
+                             row.get("giacenza_sorgente")])
+        payload = ["RECONCILE_AMBIGUOUS_COLUMNS_V1", hashlib.sha256(content).hexdigest(),
+                   pagamento, evidence]
+        token = hashlib.sha256(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
+        return {"token": token, "colonne": columns}
+
     @router.post("/vendite/preview-csv-vending")
     async def preview_csv_vending(
         file: UploadFile = File(...), pagamento: str = "CONTANTI"
@@ -163,6 +192,7 @@ def create_csv_vending_sales_router(
             "importabile": parsed["stock"]["importabile"] and not parsed["errori"],
             "conferma_giacenza_token": physical_count_override_token(parsed, content, pagamento),
             "riconcilia_ricarica": await restock_reconciliation(parsed, content, pagamento),
+            "riconcilia_colonne": ambiguous_columns_reconciliation(parsed, content, pagamento),
             "errori_giacenza_conferma": physical_count_override_shortages(parsed),
             "contabilita_csv": accounting_summary,
             "vendite": parsed["righe"],
@@ -255,6 +285,8 @@ def create_csv_vending_sales_router(
         conferma_giacenza_token: str | None = None,
         riconcilia_ricarica_token: str | None = None,
         presenti_prima_ricarica: int | None = None,
+        riconcilia_colonne_token: str | None = None,
+        riconcilia_colonne_scelte: str | None = None,
     ):
         db = get_database()
         content = await read_capped(file)
@@ -269,8 +301,47 @@ def create_csv_vending_sales_router(
         stock_summary = parsed["stock"]
         override_rows = []
         reconciled = None
-        if conferma_giacenza_token is not None and riconcilia_ricarica_token is not None:
+        if sum(value is not None for value in (conferma_giacenza_token, riconcilia_ricarica_token,
+                                               riconcilia_colonne_token)) > 1:
             raise HTTPException(422, "Scegli una sola modalità di riconciliazione")
+        column_decisions = {}
+        if riconcilia_colonne_token is not None:
+            candidate = ambiguous_columns_reconciliation(parsed, content, pagamento)
+            if not candidate or candidate["token"] != riconcilia_colonne_token:
+                raise HTTPException(409, "Anteprima o giacenza cambiata: ricaricare il CSV")
+            try:
+                column_decisions = json.loads(riconcilia_colonne_scelte or "")
+            except (ValueError, TypeError):
+                raise HTTPException(422, "Scelte di riconciliazione non valide")
+            if (not isinstance(column_decisions, dict)
+                    or set(column_decisions) != {item["colonna"] for item in candidate["colonne"]}
+                    or any(value not in ("GIA_COMPRESA", "DA_SCALARE")
+                           for value in column_decisions.values())):
+                raise HTTPException(422, "Indicare per ogni colonna se le vendite sono già comprese o da scalare")
+            required = {}
+            available = {}
+            for row in parsed["righe"]:
+                code = row["colonna"]
+                if row["scala_giacenza"] or (row["giacenza_motivo"] == "RIFERIMENTO_GIACENZA_NON_FISICO"
+                                               and column_decisions.get(code) == "DA_SCALARE"):
+                    required[code] = required.get(code, 0) + 1
+                available[code] = row["giacenza_attuale"]
+            if any(available[code] < count for code, count in required.items()):
+                raise HTTPException(409, "Giacenza insufficiente per le vendite da scalare")
+            for row in parsed["righe"]:
+                if row["giacenza_motivo"] != "RIFERIMENTO_GIACENZA_NON_FISICO":
+                    continue
+                if column_decisions[row["colonna"]] == "DA_SCALARE":
+                    row["scala_giacenza"] = True
+                    row["giacenza_motivo"] = "RICONCILIAZIONE_OPERATORE_CON_SCARICO"
+                else:
+                    row["giacenza_motivo"] = "GIA_COMPRESA_NELLA_GIACENZA_CONFERMATA"
+            stock_summary = {**stock_summary, "importabile": True,
+                             "colonne_riferimento_giacenza_ambiguo": [],
+                             "righe_da_scalare": sum(row["scala_giacenza"] for row in parsed["righe"]),
+                             "righe_gia_comprese_nella_giacenza": sum(
+                                 row["giacenza_motivo"] == "GIA_COMPRESA_NELLA_GIACENZA_CONFERMATA"
+                                 for row in parsed["righe"])}
         if riconcilia_ricarica_token is not None:
             candidate = await restock_reconciliation(parsed, content, pagamento)
             if (not candidate or candidate["token"] != riconcilia_ricarica_token
@@ -402,8 +473,10 @@ def create_csv_vending_sales_router(
                         if not column or not column.get("id"):
                             raise ValueError(f"colonna {colonna} non più disponibile")
                     if column:
-                        confirmed_with_debit = csv_row["csv_event_key"] in override_rows
-                        if not csv_row.get("scala_giacenza") and csv_row.get("giacenza_motivo") != "GIA_COMPRESA_PRIMA_RICARICA":
+                        confirmed_with_debit = (csv_row["csv_event_key"] in override_rows or
+                                                csv_row.get("giacenza_motivo") == "RICONCILIAZIONE_OPERATORE_CON_SCARICO")
+                        if not csv_row.get("scala_giacenza") and csv_row.get("giacenza_motivo") not in {
+                                "GIA_COMPRESA_PRIMA_RICARICA", "GIA_COMPRESA_NELLA_GIACENZA_CONFERMATA"}:
                             raise ValueError(f"vendita {colonna} priva di scarico giacenza")
                         if column.get("giacenza_aggiornata_il") != csv_row.get("giacenza_versione"):
                             raise ValueError(f"giacenza della colonna {colonna} cambiata dopo la verifica CSV")
@@ -415,6 +488,15 @@ def create_csv_vending_sales_router(
                         undo_meta["vending_column_id"] = column["id"]
                         undo_meta["vending_stock_decremented"] = False
                         undo_meta["vending_stock_skip_reason"] = csv_row.get("giacenza_motivo")
+                        if column_decisions.get(colonna):
+                            undo_meta["stock_override"] = {
+                                "confirmed_at": created_at,
+                                "mode": "RECONCILE_AMBIGUOUS_COLUMNS",
+                                "decision": column_decisions[colonna],
+                                "stock_reference_at": csv_row.get("giacenza_rilevata_il"),
+                                "observed_stock": csv_row.get("giacenza_attuale"),
+                                "confirmation_token": riconcilia_colonne_token,
+                            }
                         if confirmed_with_debit:
                             undo_meta["stock_override"] = {
                                 "confirmed_at": created_at,
@@ -431,12 +513,13 @@ def create_csv_vending_sales_router(
                                 "presenti_prima": reconciled["presenti_prima"],
                                 "pezzi_caricati": reconciled["pezzi_caricati"],
                             }
-                        if csv_row.get("scala_giacenza"):
+                        if csv_row.get("scala_giacenza") or column_decisions:
                             before = int(column.get("giacenza") or 0)
-                            if override_rows:
+                            if override_rows or column_decisions:
                                 expected = expected_balances.setdefault(colonna, csv_row["giacenza_attuale"])
                                 if type(column.get("giacenza")) is not int or before != expected:
                                     raise ValueError(f"giacenza della colonna {colonna} cambiata dopo la conferma CSV")
+                        if csv_row.get("scala_giacenza"):
                             if before < 1:
                                 raise ValueError(f"giacenza insufficiente nella colonna {colonna}")
                             result = await db.vending.update_one(
@@ -450,7 +533,7 @@ def create_csv_vending_sales_router(
                                     f"giacenza insufficiente nella colonna {colonna}"
                                 )
                             undo_meta["vending_stock_decremented"] = True
-                            if override_rows:
+                            if override_rows or column_decisions:
                                 expected_balances[colonna] = before - 1
                 product = product or await db.prodotti.find_one({"codice": codice})
                 if product:
@@ -596,6 +679,11 @@ def create_csv_vending_sales_router(
                                                       "presenti_prima": reconciled["presenti_prima"],
                                                       "pezzi_caricati": reconciled["pezzi_caricati"]}}
                            if reconciled else {}),
+                        **({"column_reconciliation": {"mode": "RECONCILE_AMBIGUOUS_COLUMNS",
+                                                      "decisions": column_decisions,
+                                                      "confirmation_token": riconcilia_colonne_token,
+                                                      "confirmed_at": created_at}}
+                           if column_decisions else {}),
                         "status": "active",
                     }
                 )
