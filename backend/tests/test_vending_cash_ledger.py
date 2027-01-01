@@ -980,6 +980,70 @@ def test_refill_count_reconciles_one_earlier_sale_without_double_debit(monkeypat
     assert restored["giacenza"] == 5
 
 
+def test_csv_reconciles_multiple_ambiguous_columns_with_separate_decisions(monkeypatch):
+    database = fresh_db(monkeypatch)
+    raw = (
+        "Data;Nome prodotto;Prezzo;Colonna;Codice AAMS;Categoria;Pagamento\n"
+        "04/10/2026 09:00;CAMEL BLUE;6,3;1-A08;478;Sigarette;Carte\n"
+        "04/10/2026 09:01;CAMEL BLUE SOFT;5,8;1-C11;632;Sigarette;Contanti\n"
+        "04/10/2026 11:00;CAMEL BLUE;6,3;1-A08;478;Sigarette;Carte\n"
+    )
+
+    async def upload():
+        return UploadFile(filename="two-columns.csv", file=io.BytesIO(raw.encode()))
+
+    async def scenario():
+        for code, column in (("478", "A08"), ("632", "C11")):
+            await database.prodotti.insert_one({
+                "id": f"product-{code}", "codice": f"AMMS{code}",
+                "descrizione": f"CAMEL {code}", "giacenza_vending": 4,
+                "venduti_vending": 0,
+            })
+            await database.vending.insert_one({
+                "id": f"column-{column}", "colonna": column,
+                "codice": f"AMMS{code}", "giacenza": 4,
+                "giacenza_aggiornata_il": "2026-10-04T08:30:00+00:00",
+                "giacenza_sorgente": "RICARICA",
+            })
+        preview = await server.preview_csv_vending(await upload())
+        token = preview["riconcilia_colonne"]["token"]
+        with pytest.raises(HTTPException) as incomplete:
+            await server.import_csv_vending(
+                await upload(), riconcilia_colonne_token=token,
+                riconcilia_colonne_scelte='{"A08":"GIA_COMPRESA"}',
+            )
+        with pytest.raises(HTTPException) as stale:
+            await server.import_csv_vending(
+                await upload(), riconcilia_colonne_token="wrong",
+                riconcilia_colonne_scelte='{"A08":"GIA_COMPRESA","C11":"DA_SCALARE"}',
+            )
+        imported = await server.import_csv_vending(
+            await upload(), riconcilia_colonne_token=token,
+            riconcilia_colonne_scelte='{"A08":"GIA_COMPRESA","C11":"DA_SCALARE"}',
+        )
+        sales = await database.vendite.find({"batch_id": imported["batch_id"]}).sort("data", 1).to_list(10)
+        stocks = [(await database.vending.find_one({"colonna": code}))["giacenza"]
+                  for code in ("A08", "C11")]
+        batch = await database.vendite_bulk_imports.find_one({"id": imported["batch_id"]})
+        await server.annulla_csv_vending(imported["batch_id"])
+        restored = [(await database.vending.find_one({"colonna": code}))["giacenza"]
+                    for code in ("A08", "C11")]
+        return preview, incomplete.value.status_code, stale.value.status_code, imported, sales, stocks, batch, restored
+
+    preview, incomplete, stale, imported, sales, stocks, batch, restored = asyncio.run(scenario())
+    assert preview["importabile"] is False
+    assert [item["colonna"] for item in preview["riconcilia_colonne"]["colonne"]] == ["A08", "C11"]
+    assert incomplete == 422
+    assert stale == 409
+    assert imported["inseriti"] == 3
+    assert imported["righe_da_scalare"] == 2
+    assert [sale["stock_effect_applied"] for sale in sales] == [False, True, True]
+    assert sales[0]["stock_effect_reason"] == "GIA_COMPRESA_NELLA_GIACENZA_CONFERMATA"
+    assert stocks == [3, 3]
+    assert batch["column_reconciliation"]["decisions"] == {"A08": "GIA_COMPRESA", "C11": "DA_SCALARE"}
+    assert restored == [4, 4]
+
+
 def test_registering_and_deleting_withdrawal_updates_vending_cash(monkeypatch):
     database = fresh_db(monkeypatch)
     asyncio.run(database.cassa_vending_stato.insert_one({"id": "saldo", "giacenza": 237.55}))

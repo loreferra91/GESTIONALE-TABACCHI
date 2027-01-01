@@ -180,6 +180,47 @@ test("riconcilia la vendita precedente alla ricarica solo dopo il conteggio conf
   }
 });
 
+test("chiede una decisione distinta per ogni colonna prima di importare", async () => {
+  const confirm = jest.spyOn(window, "confirm").mockReturnValue(true);
+  try {
+    api.post.mockResolvedValueOnce({ data: {
+      righe: 3, righe_da_scalare: 1, importabile: false,
+      contabilita_csv: { righe: 3 },
+      riconcilia_colonne: { token: "columns-token", colonne: [
+        { colonna: "A08", vendite: 1, giacenza: 4 },
+        { colonna: "C11", vendite: 1, giacenza: 3 },
+      ] },
+      vendite: [],
+    } }).mockResolvedValueOnce({ data: { inseriti: 3, righe_da_scalare: 2 } });
+    await act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === "Importa CSV Vending").click());
+    const input = container.querySelector('[data-testid="csv-file"]');
+    Object.defineProperty(input, "files", { value: [new File(["csv"], "vendite.csv")] });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    const button = container.querySelector('[data-testid="csv-confirm-columns"]');
+    expect(button.disabled).toBe(true);
+    const choose = async (column, value) => {
+      const select = container.querySelector(`[data-testid="csv-column-decision-${column}"]`);
+      await act(async () => {
+        select.value = value;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    };
+    await choose("A08", "GIA_COMPRESA");
+    expect(button.disabled).toBe(true);
+    await choose("C11", "DA_SCALARE");
+    expect(button.disabled).toBe(false);
+    expect(container.textContent).toContain("nuove vendite da scalare: 2");
+    await act(async () => button.click());
+    expect(confirm.mock.calls[0][0]).toContain("A08: 1 vendita già comprese");
+    expect(api.post).toHaveBeenNthCalledWith(2, "/vendite/import-csv-vending", expect.any(FormData), {
+      params: { pagamento: "CONTANTI", riconcilia_colonne_token: "columns-token",
+        riconcilia_colonne_scelte: JSON.stringify({ A08: "GIA_COMPRESA", C11: "DA_SCALARE" }) },
+    });
+  } finally {
+    confirm.mockRestore();
+  }
+});
+
 test('mantiene la chiave dopo un timeout e ne crea una nuova se cambia la vendita', async () => {
   await act(async () => container.querySelector('[data-testid="vend-tab-manuale"]').click());
   const edit = async (testId, value) => {

@@ -128,6 +128,7 @@ def create_csv_vending_accounting_router(
             snapshot_value = column.get("giacenza_aggiornata_il") or restored_snapshot
             row["giacenza_versione"] = column.get("giacenza_aggiornata_il")
             row["giacenza_attuale"] = column.get("giacenza")
+            row["giacenza_sorgente"] = column.get("giacenza_sorgente")
             sale_at = local_sale_datetime(row.get("data"))
             snapshot_at = local_sale_datetime(snapshot_value)
             row["giacenza_rilevata_il"] = snapshot_value
