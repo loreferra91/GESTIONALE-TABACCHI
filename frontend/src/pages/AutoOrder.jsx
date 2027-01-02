@@ -47,6 +47,7 @@ export default function AutoOrder() {
   const [error, setError] = useState("");
   const [comparison, setComparison] = useState(null);
   const [comparisonError, setComparisonError] = useState("");
+  const [pilotCaptureError, setPilotCaptureError] = useState("");
   const [orderPolicy, setOrderPolicy] = useState("AUTO_ORDER_2");
   const orderPolicyRef = useRef(null);
   const [excludedCategories, setExcludedCategories] = useState([]);
@@ -202,6 +203,28 @@ export default function AutoOrder() {
       setExpectedDelivery(selected === "AUTO_ORDER_3_1"
         ? proposedDelivery(forecast) : "");
       const nextRows = selected === "AUTO_ORDER_3_1" ? make31Draft(r.data, forecast) : (r.data.righe || []);
+      if (process.env.REACT_APP_AUTO_ORDER_PERFORMANCE_ENABLED === "1") {
+        try {
+          const key = `auto-order-pilot-first:${r.data.snapshot_key}:${selected}`;
+          if (!window.sessionStorage.getItem(key)) {
+            const ready = Number(r.data?.parametri?.AUTO_ORDER_WEEKLY_FRIDAY) === 1 ||
+              (Number(r.data?.parametri?.AUTO_ORDER_LEAD_TIME_GG) > 0 && Number(r.data?.parametri?.AUTO_ORDER_REVIEW_PERIOD_GG) > 0);
+            window.sessionStorage.setItem(key, JSON.stringify({
+              kind: "auto_order_first_draft_v1", captured_at: new Date().toISOString(),
+              server_created_at: r.data.created_at, snapshot_key: r.data.snapshot_key,
+              policy_snapshot_key: forecast?.policy_snapshot_key || null,
+              selected_policy: selected, comparison_available: Boolean(forecast),
+              rows: nextRows.map(row => ({ code: row.codice, quantity: row.qta_da_ordinare,
+                lot: row.lotto_ordine, status: row.stato })),
+              alerts: reviewOrder(forecast, nextRows, r.data.data_quality, ready),
+            }));
+          }
+          window.sessionStorage.setItem("auto-order-pilot-latest-key", key);
+          setPilotCaptureError("");
+        } catch (_captureError) {
+          setPilotCaptureError("Prima bozza del pilota non salvata nel browser: registra manualmente prima di modificare.");
+        }
+      }
       draftRowsRef.current = nextRows;
       originalDraftRef.current = JSON.stringify(nextRows.map(row => [row.codice, row.qta_da_ordinare]));
       setDraftRows(nextRows);
@@ -578,6 +601,7 @@ export default function AutoOrder() {
       }).join(", ")}.</p>}
       {excessRows.length > 0 && <p role="status" className="mb-4 text-sm font-semibold text-amber-800">{excessRows.length} quantità superiori alla proposta 3.1. Apri «Salva ordine fornitore» per confermarle. PDF ed Excel saranno disponibili dopo il salvataggio.</p>}
       {supplierChanged && <p role="alert" className="mb-4 text-sm font-semibold text-amber-800">Dati di pianificazione modificati: ricalcola Auto-Order per aggiornare la proposta.</p>}
+      {pilotCaptureError && <p role="alert" className="mb-4 text-sm font-semibold text-red-800">{pilotCaptureError}</p>}
       {!supplierChanged && comparison?.rows?.some(row => row.rischio_prima_arrivo_pendente) && <div role="alert" data-testid="ao-urgent-delivery-risk" className="mb-4 rounded border border-red-300 bg-red-50 p-3 text-sm text-red-900">
         <p className="font-bold">Controllo urgente: scorta prevista in esaurimento prima della fornitura pendente.</p>
         <ul className="mt-1 list-disc pl-5">{comparison.rows.filter(row => row.rischio_prima_arrivo_pendente).map(row => <li key={row.codice}>{row.descrizione || row.codice}: rischio {receiptDateLabel(row.data_rischio_esaurimento)}, arrivo previsto {receiptDateLabel(row.data_prossima_consegna)}.{row.ordine_ordinario_troppo_tardi ? " Un nuovo ordine ordinario arriverebbe dopo la data di rischio." : ""}</li>)}</ul>
